@@ -49,6 +49,7 @@ DOWN = [0.0, 1.0, 0.0, 0.0]
 VARIED = get_task_context().metadata.get("spot_mode") == "random"
 NOUN = "rectangular block" if VARIED else "block"
 MIN_FOOTPRINT_M = 0.05 if VARIED else 0.0   # the small red reads 0.042, the blocks 0.062
+MAX_SHORT_M = 0.045 if VARIED else 1.0      # a rectangular block is ~3 cm across; the green arch 6.3 x 6.5 (run 9705)
 if VARIED:
     CLUMP_M = 0.09
 
@@ -96,7 +97,8 @@ def blocks_in_view():
             geometry = estimate_geometry(mask_to_point_cloud(seg, "wrist", "base"))
             px, py, pz = (float(v) for v in geometry.pose.position)
             extents = [float(v) for v in geometry.extents]
-            if max(extents) > 0.12 or max(extents[0], extents[1]) < MIN_FOOTPRINT_M:
+            if (max(extents) > 0.12 or max(extents[0], extents[1]) < MIN_FOOTPRINT_M
+                    or min(extents[0], extents[1]) > MAX_SHORT_M):
                 continue
             if not (TABLE_X[0] < px < TABLE_X[1] and TABLE_Y[0] < py < TABLE_Y[1]):
                 continue
@@ -262,8 +264,11 @@ def plan_bring_in(block):
     return plan
 
 
-SPREAD_TO_M = 0.12      # a pushed-apart pair ends with centres this far apart
-SPREAD_GAP_MIN = 0.034  # the bundle (1.4 cm) comes down in the gap only with ~1 cm either side
+GOAL_BAND_X = (0.46, 0.57)    # round_trip's random-goal band: where shoved blocks head
+GOAL_BAND_Y = (-0.21, 0.07)
+SHOVE_CLEAR_M = 0.10          # a shoved block should end this far from every other block
+SHOVE_MAX_M = 0.12            # and travel no farther than this
+SHOVE_DIRECTIONS = 16
 BUNDLE_HALF_M = 0.007
 
 
@@ -273,47 +278,78 @@ def half_along(block, angle):
     return abs(BLOCK_LONG_M / 2.0 * math.cos(d)) + abs(BLOCK_FLAT_M / 2.0 * math.sin(d))
 
 
-def plan_spread(group):
-    """For two blocks too close to pick but not touching (the varied table:
-    runs 1083, 1084), a push that comes down in the gap between them and
-    pushes one straight away from the other until their centres are
-    SPREAD_TO_M apart. A sweep through the clump's middle would pass through
-    the gap and move neither. None when there is no gap or no room."""
-    if len(group) != 2:
-        return None
+def in_goal_band(p):
+    return GOAL_BAND_X[0] <= p[0] <= GOAL_BAND_X[1] and GOAL_BAND_Y[0] <= p[1] <= GOAL_BAND_Y[1]
+
+
+def path_clear(a, b, others, width):
+    """Whether no block in `others` lies within `width` of the segment a-b."""
+    vx, vy = b[0] - a[0], b[1] - a[1]
+    length2 = vx * vx + vy * vy
+    for o in others:
+        t = 0.0 if length2 < 1e-9 else max(0.0, min(1.0, ((o["x"] - a[0]) * vx + (o["y"] - a[1]) * vy) / length2))
+        if math.hypot(o["x"] - (a[0] + t * vx), o["y"] - (a[1] + t * vy)) < width:
+            return False
+    return True
+
+
+def plan_shove(mover, others):
+    """Doug's rule (2026-11-25): don't separate a clump, shove one block, and
+    keep it in the work area (the first varied declutter, run 9705, swept blue
+    to x 0.36, out of reach). Every push ends inside round_trip's goal band;
+    of SHOVE_DIRECTIONS headings, the one that leaves the block the most room,
+    pushing until it is SHOVE_CLEAR_M from every other block, at most
+    SHOVE_MAX_M. A push whose bundle would come down on a block, or whose
+    block would be driven through another, is skipped. None when no push
+    leaves the block more room than it has."""
+    now = min([math.hypot(o["x"] - mover["x"], o["y"] - mover["y"]) for o in others] + [1.0])
     best = None
-    for mover, other in ((group[0], group[1]), (group[1], group[0])):
-        dx, dy = mover["x"] - other["x"], mover["y"] - other["y"]
-        d = math.hypot(dx, dy)
-        if d < 1e-3:
+    for k in range(SHOVE_DIRECTIONS):
+        angle = 2.0 * math.pi * k / SHOVE_DIRECTIONS
+        ux, uy = math.cos(angle), math.sin(angle)
+        half = half_along(mover, angle)
+        start = [mover["x"] - ux * (half + APPROACH_GAP), mover["y"] - uy * (half + APPROACH_GAP)]
+        if margin(start[0], start[1], START_X, START_Y) < 0.0 or not start_clear(start, [mover]):
             continue
-        ux, uy = dx / d, dy / d
-        angle = math.atan2(uy, ux)
-        h_mover, h_other = half_along(mover, angle), half_along(other, angle)
-        gap = d - h_mover - h_other
-        if gap < SPREAD_GAP_MIN:
-            continue
-        start = [other["x"] + ux * (h_other + gap / 2.0), other["y"] + uy * (h_other + gap / 2.0)]
-        centre = [other["x"] + ux * SPREAD_TO_M, other["y"] + uy * SPREAD_TO_M]
-        end = [centre[0] - ux * (h_mover + BUNDLE_HALF_M), centre[1] - uy * (h_mover + BUNDLE_HALF_M)]
-        if margin(centre[0], centre[1]) < 0.0:
-            continue  # the pushed block would leave the hand's box
-        if any(b is not mover and b is not other
-               and math.hypot(b["x"] - centre[0], b["y"] - centre[1]) < SPREAD_TO_M for b in TABLE_BLOCKS):
-            continue  # pushed into the third block
-        rank = margin(centre[0], centre[1])
-        if best is None or rank > best[0]:
-            best = (rank, {"spread": True, "mover": [mover["colour"], mover["x"], mover["y"]],
-                           "other": [other["colour"], other["x"], other["y"]],
-                           "start": [round(v, 4) for v in start], "end": [round(v, 4) for v in end],
-                           "centre": [round(v, 4) for v in centre], "gap": round(gap, 4),
-                           "direction": [round(ux, 3), round(uy, 3)], "members": 2, "along_axis": False})
-    return None if best is None else best[1]
+        travel = 0.03
+        while travel <= SHOVE_MAX_M + 1e-9:
+            centre = [mover["x"] + ux * travel, mover["y"] + uy * travel]
+            if not in_goal_band(centre):
+                break
+            if not path_clear([mover["x"], mover["y"]], centre, others, BLOCK_LONG_M / 2.0 + 0.02):
+                break
+            room = min([math.hypot(o["x"] - centre[0], o["y"] - centre[1]) for o in others] + [1.0])
+            if best is None or room > best[0] + 1e-6 or (abs(room - best[0]) <= 1e-6 and travel < best[1]):
+                best = (room, travel, centre, angle, start, half)
+            if room >= SHOVE_CLEAR_M:
+                break
+            travel += 0.01
+    if best is None or best[0] <= now + 0.01:
+        return None
+    room, travel, centre, angle, start, half = best
+    ux, uy = math.cos(angle), math.sin(angle)
+    end = [centre[0] - ux * (half + BUNDLE_HALF_M), centre[1] - uy * (half + BUNDLE_HALF_M)]
+    return {"shove": True, "mover": [mover["colour"], mover["x"], mover["y"]],
+            "start": [round(v, 4) for v in start], "end": [round(v, 4) for v in end],
+            "centre": [round(v, 4) for v in centre], "travel": round(travel, 3),
+            "room_before": round(now, 4), "room": round(room, 4),
+            "direction": [round(ux, 3), round(uy, 3)], "members": 1, "along_axis": False}
 
 
-def spread(plan):
-    """Come down in the gap with a contact descent (landing on a block stops it:
-    abandon), then push the mover away and rise."""
+def best_shove(group):
+    """The member whose shove toward the middle leaves it the most room."""
+    best = None
+    for mover in group:
+        others = [b for b in TABLE_BLOCKS if b is not mover]
+        plan = plan_shove(mover, others)
+        if plan is not None and (best is None or plan["room"] > best["room"]):
+            best = plan
+    return best
+
+
+def shove(plan):
+    """Come down behind the block with a contact descent (landing on something
+    stops it: abandon), push toward the middle, back off, rise."""
     sx, sy = plan["start"]
     ex, ey = plan["end"]
     dx, dy = plan["direction"]
@@ -325,7 +361,7 @@ def spread(plan):
         return False
     plan["descent_stop"] = touch.diagnostics.get("stop")
     if plan["descent_stop"] != "floor":
-        plan["abandoned"] = "the descent met something in the gap"
+        plan["abandoned"] = "the descent met something behind the block"
         must(move_to_pose(pose(sx, sy, SAFE_Z), max_steps=LONG_MOVE_STEPS), "rise")
         return False
     return (must(move_to_pose(pose(ex, ey, PUSH_EE_Z), max_steps=LONG_MOVE_STEPS), "push")
@@ -370,10 +406,14 @@ while blocks is not None and len(sweeps) < MAX_SWEEPS and FAILED_MOVE["stage"] i
         if not groups:
             blocks = scan(LOOK)
             continue
-        plan = plan_spread(groups[0]) if VARIED else None
-        if plan is not None:
-            franka_real.announce("pushing the " + plan["mover"][0] + " block away from the " + plan["other"][0])
-            plan["ok"] = spread(plan)
+        if VARIED:
+            plan = best_shove(groups[0])
+            if plan is None:
+                stage = "no room to shove"
+                sweeps.append({"ok": False, "no_room_for": [[b["colour"], b["x"], b["y"]] for b in groups[0]]})
+                break
+            franka_real.announce("shoving the " + plan["mover"][0] + " block toward the middle")
+            plan["ok"] = shove(plan)
             sweeps.append(plan)
             blocks = scan(LOOK)
             continue
@@ -386,10 +426,30 @@ while blocks is not None and len(sweeps) < MAX_SWEEPS and FAILED_MOVE["stage"] i
         sweeps.append(plan)
         blocks = scan(LOOK)
         continue
-    # No clump: a stray outside the working band is swept in, one a pass
-    # (not on the varied table, where things lie outside the band on purpose).
+    # No clump: a stray outside the working band is swept in, one a pass.
+    # On the varied table a stray rectangular block is shoved toward the
+    # middle (the other objects never count as blocks there).
     if VARIED:
-        break
+        stray = None
+        for b in blocks:
+            if any(m[0] == b["colour"] and math.hypot(m[1] - b["x"], m[2] - b["y"]) < 0.03
+                   for m in marooned):
+                continue
+            if plan_bring_in(b) is None:
+                continue  # already in the band
+            plan = plan_shove(b, [o for o in blocks if o is not b])
+            if plan is None:
+                marooned.append([b["colour"], b["x"], b["y"]])
+                continue
+            stray = plan
+            break
+        if stray is None:
+            break
+        franka_real.announce("shoving the " + stray["mover"][0] + " block back toward the middle")
+        stray["ok"] = shove(stray)
+        sweeps.append(stray)
+        blocks = scan(LOOK)
+        continue
     stray = None
     for b in blocks:
         if any(m[0] == b["colour"] and math.hypot(m[1] - b["x"], m[2] - b["y"]) < 0.03
