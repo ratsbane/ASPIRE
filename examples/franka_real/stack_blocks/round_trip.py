@@ -39,10 +39,11 @@ CAMERA_CLEAR_M = 0.0         # the camera's footprint must not overlap another b
 # narrow otherwise (Doug, 2026-11-25). Run 1251: a policy run had left the soup
 # can beside blue, and the descent to the pick put the wrist into it (reflex at
 # z 0.068). Tall non-block things are kept this far from those two points, and
-# the grasp turns 90 degrees to point them away when it must. Doug measured
-# 10.5 cm from the wrist's centre to each wide point, and their undersides
-# 3.5 cm above the fingertips, so at a pick everything we track (the can, the
-# plush toys, the cylinder) reaches them. The half-width is an estimate.
+# the grasp turns 90 degrees to point them away when it must. Doug measured:
+# 10.5 cm from the wrist's centre to each wide point, 3.5 cm half-width across,
+# the underside about 5 cm above the fingertips. At a pick the fingertips are
+# near the table, so the can, the plush toys and the cylinder all reach it;
+# a lying block (2.8 cm) passes under. Every tracked non-block thing counts.
 HAND_HALF_LONG_M = 0.105
 HAND_HALF_WIDE_M = 0.035
 HAND_CLEAR_M = 0.01
