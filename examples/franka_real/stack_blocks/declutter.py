@@ -39,6 +39,18 @@ BAND_Y = (-0.26, 0.15)   # down (calibration 0358: 20 of 25 probes at x 0.30-0.3
                          # the front edge is near. A stray outside the band is swept in; one with no
                          # room behind it (the base side) is marooned and reported.
 DOWN = [0.0, 1.0, 0.0, 0.0]
+# The varied table (CAP_HARNESS_SPOT_MODE=random, 2026-11-24): other shapes and
+# objects lie around the band on purpose. "blue block" also finds the cylinder
+# and the semicircle, "red block" the small red, "green block" the arch, and the
+# stray sweep would bring them into the band. There only the three rectangular
+# blocks count (named so, and full size), strays are left alone, and a clump is
+# anything the open pads cannot straddle: runs 1083 and 1084 (2026-11-25) put the
+# pads on a neighbour 7.2 and 7.4 cm away.
+VARIED = get_task_context().metadata.get("spot_mode") == "random"
+NOUN = "rectangular block" if VARIED else "block"
+MIN_FOOTPRINT_M = 0.05 if VARIED else 0.0   # the small red reads 0.042, the blocks 0.062
+if VARIED:
+    CLUMP_M = 0.09
 
 FAILED_MOVE = {"stage": None, "error": None}
 
@@ -75,7 +87,7 @@ def blocks_in_view():
     out = []
     depth = get_observation().cameras["wrist"].depth_m
     for colour in COLOURS:
-        found = segment_text("wrist", colour + " block")
+        found = segment_text("wrist", colour + " " + NOUN)
         if not found.ok:
             continue
         for seg in found.segmentations[:8]:
@@ -84,7 +96,7 @@ def blocks_in_view():
             geometry = estimate_geometry(mask_to_point_cloud(seg, "wrist", "base"))
             px, py, pz = (float(v) for v in geometry.pose.position)
             extents = [float(v) for v in geometry.extents]
-            if max(extents) > 0.12:
+            if max(extents) > 0.12 or max(extents[0], extents[1]) < MIN_FOOTPRINT_M:
                 continue
             if not (TABLE_X[0] < px < TABLE_X[1] and TABLE_Y[0] < py < TABLE_Y[1]):
                 continue
@@ -250,6 +262,79 @@ def plan_bring_in(block):
     return plan
 
 
+SPREAD_TO_M = 0.12      # a pushed-apart pair ends with centres this far apart
+SPREAD_GAP_MIN = 0.034  # the bundle (1.4 cm) comes down in the gap only with ~1 cm either side
+BUNDLE_HALF_M = 0.007
+
+
+def half_along(block, angle):
+    """Half a lying block's extent along a direction."""
+    d = block["yaw"] - angle
+    return abs(BLOCK_LONG_M / 2.0 * math.cos(d)) + abs(BLOCK_FLAT_M / 2.0 * math.sin(d))
+
+
+def plan_spread(group):
+    """For two blocks too close to pick but not touching (the varied table:
+    runs 1083, 1084), a push that comes down in the gap between them and
+    pushes one straight away from the other until their centres are
+    SPREAD_TO_M apart. A sweep through the clump's middle would pass through
+    the gap and move neither. None when there is no gap or no room."""
+    if len(group) != 2:
+        return None
+    best = None
+    for mover, other in ((group[0], group[1]), (group[1], group[0])):
+        dx, dy = mover["x"] - other["x"], mover["y"] - other["y"]
+        d = math.hypot(dx, dy)
+        if d < 1e-3:
+            continue
+        ux, uy = dx / d, dy / d
+        angle = math.atan2(uy, ux)
+        h_mover, h_other = half_along(mover, angle), half_along(other, angle)
+        gap = d - h_mover - h_other
+        if gap < SPREAD_GAP_MIN:
+            continue
+        start = [other["x"] + ux * (h_other + gap / 2.0), other["y"] + uy * (h_other + gap / 2.0)]
+        centre = [other["x"] + ux * SPREAD_TO_M, other["y"] + uy * SPREAD_TO_M]
+        end = [centre[0] - ux * (h_mover + BUNDLE_HALF_M), centre[1] - uy * (h_mover + BUNDLE_HALF_M)]
+        if margin(centre[0], centre[1]) < 0.0:
+            continue  # the pushed block would leave the hand's box
+        if any(b is not mover and b is not other
+               and math.hypot(b["x"] - centre[0], b["y"] - centre[1]) < SPREAD_TO_M for b in TABLE_BLOCKS):
+            continue  # pushed into the third block
+        rank = margin(centre[0], centre[1])
+        if best is None or rank > best[0]:
+            best = (rank, {"spread": True, "mover": [mover["colour"], mover["x"], mover["y"]],
+                           "other": [other["colour"], other["x"], other["y"]],
+                           "start": [round(v, 4) for v in start], "end": [round(v, 4) for v in end],
+                           "centre": [round(v, 4) for v in centre], "gap": round(gap, 4),
+                           "direction": [round(ux, 3), round(uy, 3)], "members": 2, "along_axis": False})
+    return None if best is None else best[1]
+
+
+def spread(plan):
+    """Come down in the gap with a contact descent (landing on a block stops it:
+    abandon), then push the mover away and rise."""
+    sx, sy = plan["start"]
+    ex, ey = plan["end"]
+    dx, dy = plan["direction"]
+    set_gripper(0.02)
+    if not must(move_to_pose(pose(sx, sy, SAFE_Z), max_steps=LONG_MOVE_STEPS), "hover"):
+        return False
+    touch = franka_real.descend_to_contact(floor_z=PUSH_EE_Z)
+    if not must(touch, "descend"):
+        return False
+    plan["descent_stop"] = touch.diagnostics.get("stop")
+    if plan["descent_stop"] != "floor":
+        plan["abandoned"] = "the descent met something in the gap"
+        must(move_to_pose(pose(sx, sy, SAFE_Z), max_steps=LONG_MOVE_STEPS), "rise")
+        return False
+    return (must(move_to_pose(pose(ex, ey, PUSH_EE_Z), max_steps=LONG_MOVE_STEPS), "push")
+            and must(move_to_pose(pose(ex - 0.015 * dx, ey - 0.015 * dy, PUSH_EE_Z),
+                                  max_steps=LONG_MOVE_STEPS), "disengage")
+            and must(move_to_pose(pose(ex - 0.015 * dx, ey - 0.015 * dy, SAFE_Z),
+                                  max_steps=LONG_MOVE_STEPS), "rise"))
+
+
 def sweep(plan):
     sx, sy = plan["start"]
     ex, ey = plan["end"]
@@ -285,6 +370,13 @@ while blocks is not None and len(sweeps) < MAX_SWEEPS and FAILED_MOVE["stage"] i
         if not groups:
             blocks = scan(LOOK)
             continue
+        plan = plan_spread(groups[0]) if VARIED else None
+        if plan is not None:
+            franka_real.announce("pushing the " + plan["mover"][0] + " block away from the " + plan["other"][0])
+            plan["ok"] = spread(plan)
+            sweeps.append(plan)
+            blocks = scan(LOOK)
+            continue
         plan = plan_sweep(groups[0])
         if plan is None:
             stage = "no room to sweep"
@@ -294,7 +386,10 @@ while blocks is not None and len(sweeps) < MAX_SWEEPS and FAILED_MOVE["stage"] i
         sweeps.append(plan)
         blocks = scan(LOOK)
         continue
-    # No clump: a stray outside the working band is swept in, one a pass.
+    # No clump: a stray outside the working band is swept in, one a pass
+    # (not on the varied table, where things lie outside the band on purpose).
+    if VARIED:
+        break
     stray = None
     for b in blocks:
         if any(m[0] == b["colour"] and math.hypot(m[1] - b["x"], m[2] - b["y"]) < 0.03
@@ -332,5 +427,6 @@ result = {"ok": after is not None and FAILED_MOVE["stage"] is None and not remai
           "remaining": None if remaining is None else [[b["colour"] for b in g] for g in remaining],
           "marooned": marooned,
           "strays": None if after is None else [b["colour"] for b in after if plan_bring_in(b) is not None],
+          "varied": VARIED,
           "leaning": None if after is None else [b["colour"] for b in after if leaning(b)],
           "move_failures": FAILED_MOVE}
