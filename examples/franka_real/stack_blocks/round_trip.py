@@ -78,6 +78,13 @@ NOUN = "rectangular block" if VARIED else "block"
 BAND_X = (0.46, 0.57)        # inside REACH_X_MIN and PICK_X_MAX with room for the grasp search's shifts
 BAND_Y = (-0.21, 0.07)       # E's and G's y, the band's known-reachable edges
 GOAL_FROM_BLOCK_M = 0.10     # a goal at least this far from where the block is: a carry, not a nudge
+# A random goal keeps this far from every other block (from its edge for the
+# non-block objects). TARGET_CLEAR_M (7 cm) leaves room to put a block down but
+# not to pick it up again: an open pad lands ~5 cm out, and with per-leg
+# colours (all three blocks moving) neighbours ended 7 cm apart and the pads
+# landed on them (runs 1083, 1084: contact at 4.6 cm, a dozen tries). 11 cm is
+# a pad and a centimetre clear of a neighbour lying either way.
+GOAL_CLEAR_M = 0.11
 GOAL_TRIES = 400             # cheap; 60 found nothing on a crowded table (run 0801) where pockets were free
 OBSTACLE_PROMPTS = ["stuffed animal", "can", "cylinder", "semicircle block"]  # not "toy": it matched every block too
 OBSTACLE_SCORE = 0.6
@@ -675,24 +682,38 @@ def blocks_in_view():
     return seen
 
 
-def spot_clear(spot, seen):
-    """Whether nothing in `seen` sits within TARGET_CLEAR_M of a place spot,
+def spot_clear(spot, seen, clear=TARGET_CLEAR_M):
+    """Whether nothing in `seen` sits within `clear` of a place spot,
     counted from an obstacle's edge (its half-size) rather than its centre."""
     for px, py, half in seen:
-        if math.hypot(px - spot[0], py - spot[1]) < TARGET_CLEAR_M + half:
+        if math.hypot(px - spot[0], py - spot[1]) < clear + half:
             return False
     return True
 
 
+def clearance(spot, seen):
+    """Distance from a spot to the nearest thing in `seen`, from its edge."""
+    nearest = 1.0
+    for px, py, half in seen:
+        nearest = min(nearest, math.hypot(px - spot[0], py - spot[1]) - half)
+    return nearest
+
+
 def random_goal(block, seen):
-    """A clear spot drawn across the band, at least GOAL_FROM_BLOCK_M from the block."""
+    """A spot drawn across the band, at least GOAL_FROM_BLOCK_M from the block:
+    the first with GOAL_CLEAR_M around it, else the roomiest drawn that still
+    has TARGET_CLEAR_M (a crowded band: 12 of 52 tables in runs 1073-1084)."""
+    roomiest = None
     for attempt in range(GOAL_TRIES):
         spot = [round(uniform(BAND_X[0], BAND_X[1]), 3), round(uniform(BAND_Y[0], BAND_Y[1]), 3)]
         if math.hypot(spot[0] - block["x"], spot[1] - block["y"]) < GOAL_FROM_BLOCK_M:
             continue
-        if spot_clear(spot, seen):
+        room = clearance(spot, seen)
+        if room >= GOAL_CLEAR_M:
             return spot
-    return None
+        if room >= TARGET_CLEAR_M and (roomiest is None or room > roomiest[0]):
+            roomiest = [room, spot]
+    return None if roomiest is None else roomiest[1]
 
 
 def set_down(expect_z):
