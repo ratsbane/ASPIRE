@@ -46,7 +46,10 @@ DOWN = [0.0, 1.0, 0.0, 0.0]
 # blocks count (named so, and full size), strays are left alone, and a clump is
 # anything the open pads cannot straddle: runs 1083 and 1084 (2026-11-25) put the
 # pads on a neighbour 7.2 and 7.4 cm away.
-VARIED = get_task_context().metadata.get("spot_mode") == "random"
+# The varied table's rules (prompt, size filters, the shove) in either spot
+# mode: the other objects stay on the table, and in fixed mode the sweep took
+# the red prism for a stray block (gate 1200, runs 1201 and 1205, 2026-11-25).
+VARIED = True
 NOUN = "rectangular block" if VARIED else "block"
 MIN_FOOTPRINT_M = 0.05 if VARIED else 0.0   # the small red reads 0.042, the blocks 0.062
 MAX_SHORT_M = 0.045 if VARIED else 1.0      # a rectangular block is ~3 cm across; the green arch 6.3 x 6.5 (run 9705)

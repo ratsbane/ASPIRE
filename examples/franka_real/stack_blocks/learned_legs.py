@@ -65,7 +65,9 @@ def blocks_in_view():
     out = []
     depth = get_observation().cameras["wrist"].depth_m
     for colour in COLOURS:
-        found = segment_text("wrist", colour + " block")
+        # "rectangular block": "red block" also matches the red prism, and
+        # "blue block" the cylinder and the semicircle (run 9702, gate 1200).
+        found = segment_text("wrist", colour + " rectangular block")
         if not found.ok:
             continue
         for seg in found.segmentations[:8]:

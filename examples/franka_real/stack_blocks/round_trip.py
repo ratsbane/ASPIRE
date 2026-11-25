@@ -74,7 +74,12 @@ ROUND_TRIPS = 3
 # only the block, 0.94, run 9702), two plush toys and a can. Those are kept
 # clear of, not carried.
 VARIED = get_task_context().metadata.get("spot_mode") == "random"
-NOUN = "rectangular block" if VARIED else "block"
+# The other things stay on the table in either mode, so the blocks are always
+# "rectangular block" and goals always keep clear of the rest: in fixed mode
+# "red block" matched the red prism, carried and dropped it (gate 1200, run
+# 1205, 2026-11-25).
+CLUTTERED = True
+NOUN = "rectangular block" if CLUTTERED else "block"
 BAND_X = (0.46, 0.57)        # inside REACH_X_MIN and PICK_X_MAX with room for the grasp search's shifts
 BAND_Y = (-0.21, 0.07)       # E's and G's y, the band's known-reachable edges
 GOAL_FROM_BLOCK_M = 0.10     # a goal at least this far from where the block is: a carry, not a nudge
@@ -662,7 +667,7 @@ def blocks_in_view():
         if max(float(v) for v in geometry.extents) > 0.12:
             continue
         seen.append((float(geometry.pose.position[0]), float(geometry.pose.position[1]), 0.0))
-    if VARIED:
+    if CLUTTERED:
         # Things that are not blocks are kept clear of by their own size: a
         # plush toy reads 10-12 cm across (run 9701), and a spot beside it
         # would put the fingers or the camera into it.
