@@ -35,6 +35,15 @@ MAX_APPROACHES = 12          # grasp attempts per pick, re-looks included
 CAMERA_OFFSET = (-0.0595, -0.0087)  # the wrist camera's origin from the TCP, in the hand's x, y
 CAMERA_HALF_M = 0.021        # the D405 housing is 42 mm square
 CAMERA_CLEAR_M = 0.0         # the camera's footprint must not overlap another block's
+# The hand body is wide only at two points, in line with the jaws' travel, and
+# narrow otherwise (Doug, 2026-11-25). Run 1251: a policy run had left the soup
+# can beside blue, and the descent to the pick put the wrist into it (reflex at
+# z 0.068). Tall non-block things are kept this far from those two points, and
+# the grasp turns 90 degrees to point them away when it must. Estimates, to be
+# measured: the hand's half-length along the jaw axis and half-width across it.
+HAND_HALF_LONG_M = 0.10
+HAND_HALF_WIDE_M = 0.035
+HAND_CLEAR_M = 0.01
 FINGER_PAD_HALF_M = 0.008
 NEIGHBOUR_CLEAR_M = 0.004  # a neighbour 9 cm off-nadir reads ~2.5 cm toward the camera; the
                             # contact approach catches a pad on it and retries shifted (run 0101)
@@ -369,6 +378,26 @@ def grasp_yaw(block, others):
     return options[0][3], options[0][1], options[0][4]
 
 
+TALL = [[]]  # tall non-block things near this leg's pick, (x, y, half size): set by the leg loop
+
+
+def hand_clearance(block, yaw):
+    """Distance from the hand body's footprint, a rectangle long along the
+    jaw axis, to the edge of the nearest tall non-block thing."""
+    axis = finger_axis(yaw)
+    nearest = 1.0
+    for ox, oy, half in TALL[0]:
+        dx, dy = ox - block["x"], oy - block["y"]
+        along = abs(dx * math.cos(axis) + dy * math.sin(axis)) - HAND_HALF_LONG_M
+        across = abs(-dx * math.sin(axis) + dy * math.cos(axis)) - HAND_HALF_WIDE_M
+        if along > 0 and across > 0:
+            gap = math.hypot(along, across)
+        else:
+            gap = max(along, across)
+        nearest = min(nearest, gap - half)
+    return nearest
+
+
 def finger_clear(block, yaw, others):
     # Open, the pads land FINGER_HALF_OPEN_M either side of the block along
     # the finger axis. A pad landing inside a neighbour's oriented footprint,
@@ -402,6 +431,8 @@ def choose_yaw(block, others):
         blocked_by = ["joints", margin]
     if blocked_by is None and camera_room < CAMERA_CLEAR_M:
         blocked_by = ["camera", round(camera_room, 3)]
+    if blocked_by is None and hand_clearance(block, yaw) < HAND_CLEAR_M:
+        blocked_by = ["hand", round(hand_clearance(block, yaw), 3)]
     if blocked_by is not None:
         # The fingers' line is blocked across the width; a bleed-inflated
         # footprint can also have the axes the wrong way round (run 0145:
@@ -415,6 +446,8 @@ def choose_yaw(block, others):
             if finger_clear(block, candidate, others) is not None:
                 continue
             if camera_clearance(block, candidate, others) < CAMERA_CLEAR_M:
+                continue
+            if hand_clearance(block, candidate) < HAND_CLEAR_M:
                 continue
             return candidate, None
     return yaw, blocked_by
@@ -876,6 +909,7 @@ for trip in range(ROUND_TRIPS):
         leg["standing"] = bool(block["standing"])
         others = neighbours(block)
         NEXT_SLOT[0] = target
+        TALL[0] = [s for s in seen if s[2] > 0]  # blocks_in_view gives blocks a half size of 0
         yaw, blocked_by = choose_yaw(block, others)
         leg["neighbours"] = [[round(o[0], 3), round(o[1], 3)] for o in others]
         if blocked_by is not None:
