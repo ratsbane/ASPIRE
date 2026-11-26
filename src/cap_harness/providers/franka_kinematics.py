@@ -39,14 +39,27 @@ class FrankaIKProvider:
         self,
         ik: Optional[Callable[..., Any]] = None,
         fk: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+        ik_full: Optional[Callable[..., Any]] = None,
     ) -> None:
         if ik is None or fk is None:
             import panda_py
 
             ik = ik or panda_py.ik
             fk = fk or panda_py.fk
+            ik_full = ik_full or getattr(panda_py, "ik_full", None)
         self._ik = ik
         self._fk = fk
+        # Every branch at each wrist angle, not only the seed's. The
+        # case-consistent ik() keeps to the seed's branch, and near a branch
+        # boundary that branch exists only at the seed's own q_7: an arm at
+        # q = (-2.29, -1.51, 1.80, -1.98, 1.59, 1.82, 0.96), every joint
+        # 0.26 rad or more from its stop, got NaN from ik() at every q_7 on
+        # the sweep's grid, even for the pose it was holding. The fallback
+        # seed from home then found the far branch, and the straight lift
+        # after a place planned a swing up to z 0.71, which the workspace
+        # guard refused (runs 1419 and 1443, 2026-11-26). ik_full found the
+        # lift 0.70 rad away.
+        self._ik_full = ik_full
 
     def solve_ik(
         self, target_pose: Pose, robot_state: RobotState, *, arm: str = "primary"
@@ -142,32 +155,42 @@ class FrankaIKProvider:
                         code=ErrorCode.IK_FAILED, message=f"{type(exc).__name__}: {exc}"
                     ),
                 )
-            if not np.all(np.isfinite(candidate)):
-                continue
-            if np.any(candidate < PANDA_LOWER - 1e-9) or np.any(candidate > PANDA_UPPER + 1e-9):
-                continue
-            transform = np.asarray(self._fk(candidate))
-            if float(np.linalg.norm(transform[:3, 3] - matrix[:3, 3])) > POSITION_TOLERANCE_M:
-                continue
-            # Orientation must survive too: a pose is position AND rotation.
-            alignment = float(np.trace(transform[:3, :3].T @ matrix[:3, :3]))
-            if alignment < 1.0 + 2.0 * np.cos(np.deg2rad(3.0)):
-                continue
-            cost = float(np.linalg.norm(candidate - seed))
-            # A solution hard against a joint stop is one the motion generator
-            # will not converge at (run 0445: base and wrist 0.04 rad from
-            # their limits, three refusals, no reflex). Prefer a solution that
-            # keeps IK_LIMIT_MARGIN_RAD clear, as long as it lies within
-            # IK_CLEAR_SWING_RAD of the seed: the clear alternative for 0445's
-            # pose was the other base branch, 6.4 rad away, a swing the
-            # workspace guard would refuse anyway.
-            margin = float(np.min(np.minimum(candidate - PANDA_LOWER, PANDA_UPPER - candidate)))
-            if margin < IK_LIMIT_MARGIN_RAD:
-                if cost < cramped_cost:
-                    cramped, cramped_cost = candidate, cost
-                continue
-            if cost < best_cost:
-                best, best_cost = candidate, cost
+            candidates = [candidate]
+            if self._ik_full is not None:
+                try:
+                    full = np.asarray(
+                        self._ik_full(matrix, q_init=seed, q_7=float(q7)), dtype=np.float64
+                    ).reshape(-1, ARM_DOF)
+                    candidates.extend(full)
+                except Exception:
+                    pass  # the seed's branch alone, as before
+            for candidate in candidates:
+                if not np.all(np.isfinite(candidate)):
+                    continue
+                if np.any(candidate < PANDA_LOWER - 1e-9) or np.any(candidate > PANDA_UPPER + 1e-9):
+                    continue
+                transform = np.asarray(self._fk(candidate))
+                if float(np.linalg.norm(transform[:3, 3] - matrix[:3, 3])) > POSITION_TOLERANCE_M:
+                    continue
+                # Orientation must survive too: a pose is position AND rotation.
+                alignment = float(np.trace(transform[:3, :3].T @ matrix[:3, :3]))
+                if alignment < 1.0 + 2.0 * np.cos(np.deg2rad(3.0)):
+                    continue
+                cost = float(np.linalg.norm(candidate - seed))
+                # A solution hard against a joint stop is one the motion generator
+                # will not converge at (run 0445: base and wrist 0.04 rad from
+                # their limits, three refusals, no reflex). Prefer a solution that
+                # keeps IK_LIMIT_MARGIN_RAD clear, as long as it lies within
+                # IK_CLEAR_SWING_RAD of the seed: the clear alternative for 0445's
+                # pose was the other base branch, 6.4 rad away, a swing the
+                # workspace guard would refuse anyway.
+                margin = float(np.min(np.minimum(candidate - PANDA_LOWER, PANDA_UPPER - candidate)))
+                if margin < IK_LIMIT_MARGIN_RAD:
+                    if cost < cramped_cost:
+                        cramped, cramped_cost = candidate, cost
+                    continue
+                if cost < best_cost:
+                    best, best_cost = candidate, cost
         if best is None or (cramped is not None and best_cost > IK_CLEAR_SWING_RAD and cramped_cost < best_cost):
             return cramped, cramped_cost
         return best, best_cost

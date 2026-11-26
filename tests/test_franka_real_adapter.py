@@ -817,6 +817,40 @@ def test_real_solver_reseeds_from_home_when_the_arm_has_wound_into_another_branc
     assert result.diagnostics["seeded_from"] == "home"
 
 
+def test_real_solver_lifts_from_a_place_near_a_branch_boundary():
+    """Regression for runs 1419 and 1443 (2026-11-26): at a place the arm sat
+    where the seed's branch exists only at the seed's own q_7, so ik() gave NaN
+    at every q_7 on the sweep's grid, the home seed found the far branch, and
+    the straight lift planned a swing to z 0.71 that the guard refused. With
+    every branch considered, the lift is a short move."""
+    panda_py = pytest.importorskip("panda_py")
+
+    provider = FrankaIKProvider()
+    at_place = np.array([-2.29, -1.506, 1.803, -1.98, 1.587, 1.818, 0.96])
+    here = np.asarray(panda_py.fk(at_place))
+    state = RobotState(
+        joint_positions={"primary": at_place},
+        joint_velocities={"primary": np.zeros(ARM_DOF)},
+        end_effector_poses={
+            "primary": Pose(position=here[:3, 3], quaternion_wxyz=np.array([0.0, 1.0, 0.0, 0.0]), frame="base")
+        },
+        gripper_positions={"primary": 1.0},
+        base_frame="base",
+        embodiment="franka_real",
+    )
+    lift = here.copy()
+    lift[2, 3] = 0.14
+    from scipy.spatial.transform import Rotation
+
+    x, y, z, w = Rotation.from_matrix(lift[:3, :3]).as_quat()
+    target = Pose(position=lift[:3, 3], quaternion_wxyz=np.array([w, x, y, z]), frame="base")
+    result = provider.solve_ik(target, state)
+    assert result.ok is True, result.error
+    assert result.diagnostics["seeded_from"] == "measured"
+    assert result.diagnostics["seed_distance_rad"] < 1.0
+    assert np.allclose(np.asarray(panda_py.fk(result.joint_positions))[:3, 3], lift[:3, 3], atol=0.005)
+
+
 def test_real_solver_reaches_a_yawed_down_grasp():
     """Regression for the first live stack attempt: a down-grasp at -48 deg
     yaw was 'unreachable' while q_7 stayed pinned at the seed's value."""
