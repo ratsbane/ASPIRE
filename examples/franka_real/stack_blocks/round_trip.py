@@ -421,6 +421,9 @@ def finger_clear(block, yaw, others):
     return None
 
 
+TURNED_FOR = [None]  # why choose_yaw turned the grasp 90 degrees, for the leg record
+
+
 def choose_yaw(block, others):
     """The grasp across the short axis, or the neighbour that blocks it.
 
@@ -428,6 +431,7 @@ def choose_yaw(block, others):
     and a 55 mm block the margin is 12 mm a side, inside the localization
     error -- which, it turned out, is the grasp every run before 0106 made.
     """
+    TURNED_FOR[0] = None
     yaw, camera_room, margin = grasp_yaw(block, others)
     blocked_by = finger_clear(block, yaw, others)
     if blocked_by is None and margin < LIMIT_MARGIN_RAD:
@@ -452,6 +456,7 @@ def choose_yaw(block, others):
                 continue
             if hand_clearance(block, candidate) < HAND_CLEAR_M:
                 continue
+            TURNED_FOR[0] = blocked_by
             return candidate, None
     return yaw, blocked_by
 
@@ -915,6 +920,10 @@ for trip in range(ROUND_TRIPS):
         TALL[0] = [s for s in seen if s[2] > 0]  # blocks_in_view gives blocks a half size of 0
         yaw, blocked_by = choose_yaw(block, others)
         leg["neighbours"] = [[round(o[0], 3), round(o[1], 3)] for o in others]
+        leg["grasp_yaw_deg"] = round(math.degrees(yaw), 1)
+        leg["hand_clearance_m"] = round(hand_clearance(block, yaw), 3)
+        if TURNED_FOR[0] is not None:
+            leg["turned_for"] = TURNED_FOR[0]
         if blocked_by is not None:
             leg["status"] = "blocked"
             leg["blocked_by"] = blocked_by
