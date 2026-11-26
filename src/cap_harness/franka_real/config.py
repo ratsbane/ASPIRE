@@ -80,11 +80,13 @@ class FrankaSceneCameraConfig:
 
 @dataclass(frozen=True, slots=True)
 class FrankaWorkspace:
-    """Axis-aligned box, base frame, that every commanded EE position must stay in.
+    """The table's working region, base frame: where the eye looks for blocks.
 
-    The z floor is above the table plane by less than a block height: low enough
-    to probe and grasp lying blocks, high enough that no planned waypoint can
-    press the fingertips through the tabletop.
+    Motion is bounded only by the z floor (env.guard_waypoints), which sits
+    above the table plane by less than a block height: low enough to probe and
+    grasp lying blocks, high enough that no planned waypoint can press the
+    fingertips through the tabletop. x, y and the z ceiling bound perception
+    only; the arm's own limits bound motion (Doug, 2026-11-26).
     """
 
     x: tuple[float, float] = (0.25, 0.66)

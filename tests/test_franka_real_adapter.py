@@ -307,6 +307,30 @@ def test_workspace_guard_refuses_an_out_of_box_waypoint():
     assert env._panda.batches == []
 
 
+def test_only_the_table_floor_bounds_a_waypoint():
+    """Doug (2026-11-26): the arm's own limits are the safety bound. A
+    waypoint in clear air outside the table region runs; one below the
+    table floor is still refused."""
+    import dataclasses
+
+    from cap_harness.franka_real.config import FrankaWorkspace
+
+    env, adapter = build()
+    over_the_base = HOME.copy()
+    over_the_base[0] -= 2.5  # x 0.20, nearer the base than the table region's 0.25
+    assert not env.config.workspace.contains(fake_fk(over_the_base)[:3, 3])
+    assert adapter.execute_trajectory(home_trajectory(adapter, over_the_base)).ok is True
+
+    env, adapter = build()
+    env.config = dataclasses.replace(env.config, workspace=FrankaWorkspace(z=(0.25, 0.70)))
+    below = HOME.copy()
+    below[3] -= 0.6  # z 0.24, under this floor
+    result = adapter.execute_trajectory(home_trajectory(adapter, below))
+    assert result.ok is False and result.error.code is ErrorCode.SAFETY_INTERLOCK
+    assert "below the table floor" in result.error.message
+    assert env._panda.batches == []
+
+
 def test_a_trajectory_executes_through_the_single_chokepoint():
     env, adapter = build()
     target = HOME.copy()

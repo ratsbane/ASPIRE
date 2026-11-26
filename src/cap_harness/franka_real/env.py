@@ -230,11 +230,22 @@ class RealFrankaEnv:
                 return f"waypoint {index} is not finite"
             if np.any(q < lower - 1e-9) or np.any(q > upper + 1e-9):
                 return f"waypoint {index} exceeds a joint limit"
+            # Only the table floor bounds a waypoint. The box once refused
+            # every waypoint outside the table's working area too: 44 refusals
+            # in 878 seeds, nearly all within a centimetre of a face, in clear
+            # air (z 0.70-0.71 over the table, x 0.24-0.25 over the base).
+            # Doug (2026-11-26): the bench's surroundings are clear and the
+            # arm's own limits (joint, velocity, collision reflex) are the
+            # safety bound, so the code needs none of its own. The floor
+            # stays because the arm cannot see the table: it keeps a plan from
+            # running the fingers into it, where the 20 N reflex would end
+            # the run. The box itself stays as the table region for the eye.
             position = self.fk_matrix(q)[:3, 3]
-            if not self.config.workspace.contains(position):
+            if float(position[2]) < self.config.workspace.z[0]:
                 return (
                     f"waypoint {index} puts the end effector at "
-                    f"{np.round(position, 3).tolist()}, outside the workspace box"
+                    f"{np.round(position, 3).tolist()}, below the table floor "
+                    f"z {self.config.workspace.z[0]:.3f}"
                 )
         return None
 
@@ -407,10 +418,10 @@ class RealFrankaEnv:
         floor_z = float(floor_z)
         q = np.asarray(self._panda.get_state().q, dtype=np.float64).reshape(ARM_DOF)
         here = self.fk_matrix(q)[:3, 3]
-        if not self.config.workspace.contains([here[0], here[1], floor_z]):
+        if floor_z < self.config.workspace.z[0]:
             raise ValueError(
-                f"floor {floor_z:.3f} m is outside the workspace box at "
-                f"x={here[0]:.3f}, y={here[1]:.3f}"
+                f"floor {floor_z:.3f} m is below the table floor "
+                f"z {self.config.workspace.z[0]:.3f}"
             )
         start_z = float(here[2])
         min_descent = float(min_descent_m if min_descent_m is not None else CONTACT_MIN_DESCENT_M)
