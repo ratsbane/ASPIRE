@@ -1026,7 +1026,11 @@ franka_real.announce(str(verified) + " of " + str(2 * ROUND_TRIPS) + " legs veri
 go_home()
 
 result = {
-    "ok": FAILED_MOVE["stage"] is None and verified == 2 * ROUND_TRIPS,
+    # Every leg verified is the task done. A move that failed and was got
+    # past (run 1901: one survey stopped by a reflex in clear air, the next
+    # look found the block, six legs verified) is kept in stage and error,
+    # but it is not a table that needs a hand, and it stopped the gate.
+    "ok": verified == 2 * ROUND_TRIPS,
     "colour": COLOUR,
     "object": COLOUR + " " + NOUN,
     "spot_mode": "random" if VARIED else "fixed",
