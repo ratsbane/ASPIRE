@@ -948,12 +948,21 @@ class FrankaRealAdapter:
         steps: int = 10,
         speed_factor: float | None = None,
         instruction: str | None = None,
+        release_max_z: float | None = None,
     ) -> ExecutionResult:
         """Let a learned policy move the arm for one chunk of its actions.
 
         ``instruction`` is passed to a language-conditioned policy (SmolVLA)
         as its task, e.g. "carry the blue block from (52, -15) to (53, 0)";
         a policy without a task input ignores it.
+
+        ``release_max_z``: a program carrying a block under the policy's
+        control may hold the jaws shut while the hand is higher than this
+        (base frame, metres). An opening the policy commands at a row above
+        it is replaced by the width the jaws had at the chunk's start; the
+        diagnostics count the rows held back (``release_held``). A task
+        check, not a safety bound: v3 let go 45 cm above the table and threw
+        the green block off the bench (hybrid run 4954, 2026-11-27).
 
         Exposed to programs as ``franka_real.policy_chunk``. The policy host
         (see :mod:`cap_harness.franka_real.policy`) gets the measured joints,
@@ -1116,6 +1125,15 @@ class FrankaRealAdapter:
             if later:
                 widths[-1] = later[0]
             width = float(widths[-1])
+        release_held = 0
+        if release_max_z is not None:
+            widths = widths.copy()
+            for row in range(joints.shape[0]):
+                opening = float(widths[row]) > width_now + POLICY_GRIPPER_DEADBAND_M
+                if opening and float(self._env.fk_matrix(joints[row])[2, 3]) > float(release_max_z):
+                    widths[row] = width_now
+                    release_held += 1
+            width = float(widths[-1])
         refusal = self._env.guard_waypoints(joints)
         if refusal is not None:
             return ExecutionResult(
@@ -1195,6 +1213,7 @@ class FrankaRealAdapter:
                 "gripper_moves": gripper_moves,
                 "segments": len(segments),
                 "floored_at_step": floored_at,
+                "release_held": release_held,
                 "gripper_width_after_m": round(float(after["gripper_width_m"]), 4),
                 "ee_after": [round(float(v), 4) for v in ee_after],
                 "inference_s": round(inference_s, 3),

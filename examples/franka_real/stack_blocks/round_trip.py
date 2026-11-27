@@ -108,6 +108,10 @@ HYBRID_PLACE_S = 40.0
 HYBRID_CLOSING = 0.9      # gripper below this fraction of open: the policy is closing
 HYBRID_DOWN_Z = 0.045     # hand this low near a block: a close or a press is next
 HYBRID_HELD_MAX = 0.60    # learned_legs.py's: above this after holding is a release
+# The policy may open the jaws only with the hand this low (base z; the table
+# is at ~0.017 and a held block's centre at ~0.035). Above it an opening is held
+# back: v3 let go 45 cm up and threw green off the bench (4954, 2026-11-27).
+HYBRID_RELEASE_MAX_Z = 0.08
 BAND_X = (0.46, 0.57)        # inside REACH_X_MIN and PICK_X_MAX with room for the grasp search's shifts
 BAND_Y = (-0.21, 0.07)       # E's and G's y, the band's known-reachable edges
 GOAL_FROM_BLOCK_M = 0.10     # a goal at least this far from where the block is: a carry, not a nudge
@@ -904,15 +908,22 @@ def policy_place(block, grasp, target):
     Returns place()'s kind of record, or None when the policy did not let go
     (the caller sets the block down by program)."""
     instruction = policy_instruction(block, target)
-    record = {"steps": HYBRID_STEPS, "chunks": 0, "instruction": instruction, "released": False}
+    record = {"steps": HYBRID_STEPS, "chunks": 0, "instruction": instruction, "released": False,
+              "release_max_z": HYBRID_RELEASE_MAX_Z, "release_held": 0, "release_held_chunks": 0}
     budget = int(HYBRID_PLACE_S * 20 / HYBRID_STEPS)
     while record["chunks"] < budget:
-        chunk = franka_real.policy_chunk(policy="current", steps=HYBRID_STEPS, instruction=instruction)
+        chunk = franka_real.policy_chunk(policy="current", steps=HYBRID_STEPS, instruction=instruction,
+                                         release_max_z=HYBRID_RELEASE_MAX_Z)
         record["chunks"] += 1
         xyz, width = hand_now()
         if not chunk.ok:
             record["chunk_error"] = str(chunk.error.code) + ": " + str(chunk.error.message)[:160]
             break
+        held = int((chunk.diagnostics or {}).get("release_held") or 0)
+        if held:
+            # the policy tried to let go with the hand high: count it
+            record["release_held"] += held
+            record["release_held_chunks"] += 1
         if width > HYBRID_HELD_MAX:
             record["released"] = True
             break
