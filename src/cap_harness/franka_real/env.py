@@ -331,7 +331,12 @@ class RealFrankaEnv:
             self._panda.move_to_joint_position([row for row in sent], speed_factor=factor)
         )
         self.motions_executed += 1
-        self.note_event("waypoints_done", converged=converged)
+        if converged:
+            self.note_event("waypoints_done", converged=converged)
+        else:
+            self.note_event(
+                "waypoints_done", converged=converged, motion_errors=self._last_motion_error_names()
+            )
         retries = 0
         while not converged and retries < REFLEX_RETRIES and self._last_abort_was_communication():
             # A reflex aborts the motion and the generator reports
@@ -352,7 +357,12 @@ class RealFrankaEnv:
                 self._panda.move_to_joint_position([row for row in sent], speed_factor=factor)
             )
             self.motions_executed += 1
-            self.note_event("waypoints_done", converged=converged, retried=True)
+            self.note_event(
+                "waypoints_done",
+                converged=converged,
+                retried=True,
+                **({} if converged else {"motion_errors": self._last_motion_error_names()}),
+            )
         if not converged:
             raise RuntimeError(
                 "the motion generator reported non-convergence at the final waypoint"
@@ -589,6 +599,30 @@ class RealFrankaEnv:
             "series_columns": ["t_s", "command_z", "hand_z", "fz_n"],
             "series": series,
         }
+
+    def _last_motion_error_names(self) -> Optional[list[str]]:
+        """The robot's own reasons for the motion that just stopped: every
+        flag set in ``last_motion_errors``, or None when they cannot be read.
+        Three runs (1866, 1868, 1898) stopped 0.09-0.39 rad short of a target
+        with a 21-106 N external-force spike and no record of which reflex
+        fired."""
+        try:
+            errors = self._panda.get_state().last_motion_errors
+        except Exception:
+            return None
+        if errors is None:
+            return None
+        names = []
+        for name in dir(errors):
+            if name.startswith("_"):
+                continue
+            try:
+                value = getattr(errors, name)
+            except Exception:
+                continue
+            if isinstance(value, bool) and value:
+                names.append(name)
+        return sorted(names)
 
     def _last_abort_was_communication(self) -> bool:
         """Whether the motion that just failed was stopped by the communication
