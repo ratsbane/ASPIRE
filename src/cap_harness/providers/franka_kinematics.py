@@ -25,6 +25,11 @@ PANDA_UPPER = np.array([2.8973, 1.7628, 2.8973, -0.0698, 2.8973, 3.7525, 2.8973]
 PANDA_HOME = np.array([0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785])
 IK_LIMIT_MARGIN_RAD = 0.08  # a solution closer than this to any joint stop is a last resort
 IK_CLEAR_SWING_RAD = 2.0    # a clear solution farther than this from the seed is not worth the swing
+REFINE_FROM_MISS_M = 0.05   # a closed-form answer missing by less than this is polished, not dropped
+REFINE_ITERATIONS = 60
+REFINE_STEP_RAD = 1e-6
+REFINE_DAMPING = 0.02
+REFINE_MAX_STEP_RAD = 0.2
 """The canonical elbow-up branch. The analytical solver returns the branch its
 seed is in, and an arm that has wound into another branch over a long run
 (live, run 0229: shoulder at -105 degrees, forearm turned back) can find no
@@ -133,7 +138,9 @@ class FrankaIKProvider:
         best_cost = float("inf")
         cramped: np.ndarray | None = None  # the nearest solution hard against a stop
         cramped_cost = float("inf")
-        for q7 in np.arange(PANDA_LOWER[6] + 0.05, PANDA_UPPER[6] - 0.05 + 1e-9, 0.1):
+        grid = np.arange(PANDA_LOWER[6] + 0.05, PANDA_UPPER[6] - 0.05 + 1e-9, 0.1)
+        first_q7 = grid[0]
+        for q7 in grid:
             try:
                 candidate = np.asarray(
                     self._ik(matrix, q_init=seed, q_7=float(q7)), dtype=np.float64
@@ -164,6 +171,29 @@ class FrankaIKProvider:
                     candidates.extend(full)
                 except Exception:
                     pass  # the seed's branch alone, as before
+            # Near the shoulder singularity (joint 2 at zero, joints 1 and 3
+            # on one axis) the closed form collapses to j1 = j2 = 0 and misses
+            # by 13 mm, and every other wrist angle gives a wound branch with
+            # the base at +-1.3-2.2 rad. A hover at (0.556, 0.03, 0.33), hand
+            # square, sits exactly there; the sweep took the wound branch, the
+            # arm ratcheted toward the base's stop over the legs, and moves in
+            # that branch stopped short with force spikes (runs 1866, 1868,
+            # 1898) or left no grasp clear of the stops (1899). A near miss is
+            # polished numerically instead of dropped.
+            for near in list(candidates):
+                if not np.all(np.isfinite(near)):
+                    continue
+                miss = float(np.linalg.norm(np.asarray(self._fk(near))[:3, 3] - matrix[:3, 3]))
+                if POSITION_TOLERANCE_M < miss < REFINE_FROM_MISS_M:
+                    refined = self._refine(matrix, near)
+                    if refined is not None:
+                        candidates.append(refined)
+            if q7 == first_q7:
+                # The solution continuous with where the arm is, whatever the
+                # closed form's parameterization does near a singularity.
+                refined = self._refine(matrix, seed)
+                if refined is not None:
+                    candidates.append(refined)
             for candidate in candidates:
                 if not np.all(np.isfinite(candidate)):
                     continue
@@ -194,6 +224,39 @@ class FrankaIKProvider:
         if best is None or (cramped is not None and best_cost > IK_CLEAR_SWING_RAD and cramped_cost < best_cost):
             return cramped, cramped_cost
         return best, best_cost
+
+    def _refine(self, matrix: np.ndarray, start: np.ndarray) -> Optional[np.ndarray]:
+        """Damped least squares from ``start`` to the pose, on a finite-difference
+        Jacobian of the same FK the checks use. Returns the joints when they
+        reach the pose to a micrometre and a microradian, else None; the
+        caller's checks still decide whether the answer is used."""
+        q = np.clip(np.asarray(start, dtype=np.float64).copy(), PANDA_LOWER, PANDA_UPPER)
+        target_p = matrix[:3, 3]
+        target_r = matrix[:3, :3]
+
+        def error(transform: np.ndarray) -> np.ndarray:
+            rotation = transform[:3, :3]
+            spin = 0.5 * sum(np.cross(rotation[:, i], target_r[:, i]) for i in range(3))
+            return np.concatenate([target_p - transform[:3, 3], spin])
+
+        for _ in range(REFINE_ITERATIONS):
+            transform = np.asarray(self._fk(q), dtype=np.float64)
+            e = error(transform)
+            if np.linalg.norm(e[:3]) < 1e-6 and np.linalg.norm(e[3:]) < 1e-6:
+                return q
+            jacobian = np.empty((6, ARM_DOF))
+            for j in range(ARM_DOF):
+                nudged = q.copy()
+                nudged[j] += REFINE_STEP_RAD
+                jacobian[:, j] = (e - error(np.asarray(self._fk(nudged), dtype=np.float64))) / REFINE_STEP_RAD
+            step = jacobian.T @ np.linalg.solve(
+                jacobian @ jacobian.T + REFINE_DAMPING**2 * np.eye(6), e
+            )
+            norm = float(np.linalg.norm(step))
+            if norm > REFINE_MAX_STEP_RAD:
+                step *= REFINE_MAX_STEP_RAD / norm
+            q = np.clip(q + step, PANDA_LOWER, PANDA_UPPER)
+        return None
 
 
 __all__ = ["FrankaIKProvider"]

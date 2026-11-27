@@ -838,7 +838,9 @@ def test_real_solver_reseeds_from_home_when_the_arm_has_wound_into_another_branc
     assert result.ok is True, result.error
     assert np.allclose(np.asarray(panda_py.fk(result.joint_positions))[:3, 3], retreat.position, atol=0.005)
     assert np.all(result.joint_positions >= PANDA_LOWER) and np.all(result.joint_positions <= PANDA_UPPER)
-    assert result.diagnostics["seeded_from"] == "home"
+    # Either seed may find it: the numeric polish from the measured seed now
+    # reaches the retreat without the home reseed.
+    assert result.diagnostics["seeded_from"] in ("measured", "home")
 
 
 def test_real_solver_lifts_from_a_place_near_a_branch_boundary():
@@ -873,6 +875,39 @@ def test_real_solver_lifts_from_a_place_near_a_branch_boundary():
     assert result.diagnostics["seeded_from"] == "measured"
     assert result.diagnostics["seed_distance_rad"] < 1.0
     assert np.allclose(np.asarray(panda_py.fk(result.joint_positions))[:3, 3], lift[:3, 3], atol=0.005)
+
+
+def test_real_solver_keeps_the_base_unwound_at_the_shoulder_singularity():
+    """Regression for runs 1866-1899 (2026-11-27): a square hover at
+    (0.556, 0.03, 0.33) has its natural solution at joint 2 = 0, where the
+    closed form misses by 13 mm; every other wrist angle gave the base at
+    +-1.3-2.2 rad, the arm wound toward the base's stop over the legs, and
+    moves stopped short. From an unwound seed the answer stays unwound."""
+    panda_py = pytest.importorskip("panda_py")
+
+    provider = FrankaIKProvider()
+    seed = np.array([0.27, 0.31, -0.21, -2.2, 0.11, 2.5, 2.05])
+    here = np.asarray(panda_py.fk(seed))
+    hover = np.asarray(panda_py.fk(np.array([1.39, 0.11, -1.37, -2.03, 0.12, 2.05, 0.75])))
+    state = RobotState(
+        joint_positions={"primary": seed},
+        joint_velocities={"primary": np.zeros(ARM_DOF)},
+        end_effector_poses={
+            "primary": Pose(position=here[:3, 3], quaternion_wxyz=np.array([0.0, 1.0, 0.0, 0.0]), frame="base")
+        },
+        gripper_positions={"primary": 1.0},
+        base_frame="base",
+        embodiment="franka_real",
+    )
+    from scipy.spatial.transform import Rotation
+
+    x, y, z, w = Rotation.from_matrix(hover[:3, :3]).as_quat()
+    target = Pose(position=hover[:3, 3], quaternion_wxyz=np.array([w, x, y, z]), frame="base")
+    result = provider.solve_ik(target, state)
+    assert result.ok is True, result.error
+    assert abs(float(result.joint_positions[0])) < 0.6
+    assert result.diagnostics["seed_distance_rad"] < 2.0
+    assert np.allclose(np.asarray(panda_py.fk(result.joint_positions))[:3, 3], hover[:3, 3], atol=0.005)
 
 
 def test_real_solver_reaches_a_yawed_down_grasp():
