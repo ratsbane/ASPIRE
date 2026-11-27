@@ -146,7 +146,15 @@ def has_depth(seg, depth):
     mask_to_point_cloud raises on a mask with no valid depth, and a sandboxed
     program cannot catch that (runs 0040, 0169); a confident mask at the
     image's edge or over a depth hole is such a mask.
+
+    A mask against the image's left edge is refused too: it is a block the
+    frame cuts off, so its centre is wrong, and that band is where the
+    D435's stereo depth is junk. An 18 px strip there passed the count,
+    back-projected to 37 points with no finite box, and estimate_geometry
+    ended the run (1894; 16 of 4044 masks in seeds 1850-1899 touched it).
     """
+    if float(seg.box_xyxy[0]) <= 1.0:
+        return False
     covered = depth[seg.mask]
     return int((covered > 0.1).sum()) >= 50
 
