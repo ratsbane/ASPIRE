@@ -1296,6 +1296,18 @@ def test_spot_mode_reaches_programs_from_the_environment(monkeypatch):
     assert adapter.get_task_context().metadata["spot_mode"] is None
 
 
+def test_hybrid_mode_reaches_programs_from_the_environment(monkeypatch):
+    from cap_harness.franka_real.adapter import HYBRID_ENV
+
+    _, adapter = build()
+    monkeypatch.delenv(HYBRID_ENV, raising=False)
+    adapter.reset("pick_from_clutter", 0)
+    assert adapter.get_task_context().metadata["hybrid"] is None
+    monkeypatch.setenv(HYBRID_ENV, "reach_place")
+    adapter.reset("pick_from_clutter", 1)
+    assert adapter.get_task_context().metadata["hybrid"] == "reach_place"
+
+
 def test_clutter_example_programs_pass_the_sandbox_validator():
     import ast
     from pathlib import Path

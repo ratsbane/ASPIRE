@@ -99,6 +99,11 @@ POLICY_STEPS_ENV = "CAP_HARNESS_POLICY_STEPS"
 Passed to the program as the task metadata's ``policy_steps`` (None when unset:
 the program's own default). The runner, not the adapter, decides what to do
 with it; the adapter still enforces 1..POLICY_MAX_STEPS on every chunk."""
+HYBRID_ENV = "CAP_HARNESS_HYBRID"
+"""The hybrid diagnostic for round_trip.py (2026-11-27): ``reach`` lets the
+learned policy reach each block until its first close and the program grasp
+from there; ``reach_place`` also hands the carry and place to the policy.
+Passed as the task metadata's ``hybrid`` (None when unset: the program alone)."""
 SPOT_MODE_ENV = "CAP_HARNESS_SPOT_MODE"
 """How a self-resetting program chooses where to put things down.
 
@@ -464,6 +469,7 @@ class FrankaRealAdapter:
                     "goal": dict(metadata.goal),
                     "policy_steps": _env_int(POLICY_STEPS_ENV),
                     "spot_mode": _env_str(SPOT_MODE_ENV),
+                    "hybrid": _env_str(HYBRID_ENV),
                 },
             )
         elif self._task_context is None:

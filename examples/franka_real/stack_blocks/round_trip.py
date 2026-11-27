@@ -92,6 +92,22 @@ VARIED = get_task_context().metadata.get("spot_mode") == "random"
 # 1205, 2026-11-25).
 CLUTTERED = True
 NOUN = "rectangular block" if CLUTTERED else "block"
+
+# The hybrid diagnostic (Doug, 2026-11-27; CAP_HARNESS_HYBRID). SmolVLA reaches
+# the named block but misses the last centimetre (gates 1200-1260: closes 1.4-3.2
+# cm to one side, or a ~20 N press into the table), so the gates never see it
+# carry or place. "reach": the policy drives each leg from the hover until its
+# first close (or until the hand is down at grasp height), then this program's
+# grasp takes over and does the rest. "reach_place": the same, and after the
+# program's grasp the policy carries and places, and this program verifies.
+# Unset: the program alone, as always.
+HYBRID = get_task_context().metadata.get("hybrid") or None
+HYBRID_STEPS = int(get_task_context().metadata.get("policy_steps") or 10)  # 0.5 s: catch the close before a press
+HYBRID_REACH_S = 30.0
+HYBRID_PLACE_S = 40.0
+HYBRID_CLOSING = 0.9      # gripper below this fraction of open: the policy is closing
+HYBRID_DOWN_Z = 0.045     # hand this low near a block: a close or a press is next
+HYBRID_HELD_MAX = 0.60    # learned_legs.py's: above this after holding is a release
 BAND_X = (0.46, 0.57)        # inside REACH_X_MIN and PICK_X_MAX with room for the grasp search's shifts
 BAND_Y = (-0.21, 0.07)       # E's and G's y, the band's known-reachable edges
 GOAL_FROM_BLOCK_M = 0.10     # a goal at least this far from where the block is: a carry, not a nudge
@@ -827,6 +843,90 @@ def cm(p):
     return "(" + str(int(round(p[0] * 100))) + ", " + str(int(round(p[1] * 100))) + ")"
 
 
+def policy_instruction(block, target):
+    # The words the per-leg training episodes carry (franka_raw_to_lerobot.py
+    # --per-leg, learned_legs.py): "carry the blue block from (52, -15) to (53, 0)".
+    return "carry the " + COLOUR + " block from " + cm([block["x"], block["y"]]) + " to " + cm(target)
+
+
+def hand_now():
+    state = get_robot_state()
+    p = state.end_effector_poses["primary"].position
+    return [float(p[0]), float(p[1]), float(p[2])], float(state.gripper_positions["primary"])
+
+
+def policy_reach(block, target):
+    """The policy drives from the open hover over the block until it first
+    closes or gets down to grasp height; then the jaws open and the hand
+    lifts straight up. Returns what the policy did, for the leg record."""
+    record = {"steps": HYBRID_STEPS, "chunks": 0, "handoff": None}
+    open_gripper()
+    if not must(move_to_pose({"position": [block["x"], block["y"], SAFE_Z], "frame": "base",
+                              "rpy_deg": [180.0, 0.0, 0.0]}, max_steps=LONG_MOVE_STEPS),
+                "policy_start"):
+        record["handoff"] = "start_failed"
+        return record
+    instruction = policy_instruction(block, target)
+    record["instruction"] = instruction
+    budget = int(HYBRID_REACH_S * 20 / HYBRID_STEPS)
+    while record["chunks"] < budget:
+        chunk = franka_real.policy_chunk(policy="current", steps=HYBRID_STEPS, instruction=instruction)
+        record["chunks"] += 1
+        xyz, width = hand_now()
+        if not chunk.ok:
+            record["handoff"] = "chunk_stopped"
+            record["chunk_error"] = str(chunk.error.code) + ": " + str(chunk.error.message)[:160]
+            break
+        if width < HYBRID_CLOSING:
+            record["handoff"] = "closing"
+            break
+        if xyz[2] < HYBRID_DOWN_Z:
+            record["handoff"] = "down"
+            break
+    if record["handoff"] is None:
+        record["handoff"] = "budget"
+    xyz, width = hand_now()
+    record["hand"] = [round(xyz[0], 4), round(xyz[1], 4), round(xyz[2], 4)]
+    record["width"] = round(width, 3)
+    record["offset_xy"] = [round(xyz[0] - block["x"], 4), round(xyz[1] - block["y"], 4)]
+    record["offset_m"] = round(math.hypot(xyz[0] - block["x"], xyz[1] - block["y"]), 4)
+    open_gripper()
+    if not must(move_to_pose({"position": [xyz[0], xyz[1], SAFE_Z], "frame": "base",
+                              "rpy_deg": [180.0, 0.0, 0.0]}, max_steps=LONG_MOVE_STEPS),
+                "policy_lift"):
+        record["lift_failed"] = True
+    return record
+
+
+def policy_place(block, grasp, target):
+    """With the block held at carry height after this program's grasp, the
+    policy carries and places until it lets go; then the hand opens and lifts.
+    Returns place()'s kind of record, or None when the policy did not let go
+    (the caller sets the block down by program)."""
+    instruction = policy_instruction(block, target)
+    record = {"steps": HYBRID_STEPS, "chunks": 0, "instruction": instruction, "released": False}
+    budget = int(HYBRID_PLACE_S * 20 / HYBRID_STEPS)
+    while record["chunks"] < budget:
+        chunk = franka_real.policy_chunk(policy="current", steps=HYBRID_STEPS, instruction=instruction)
+        record["chunks"] += 1
+        xyz, width = hand_now()
+        if not chunk.ok:
+            record["chunk_error"] = str(chunk.error.code) + ": " + str(chunk.error.message)[:160]
+            break
+        if width > HYBRID_HELD_MAX:
+            record["released"] = True
+            break
+    xyz, width = hand_now()
+    record["hand"] = [round(xyz[0], 4), round(xyz[1], 4), round(xyz[2], 4)]
+    record["to_goal_m"] = round(math.hypot(xyz[0] - target[0], xyz[1] - target[1]), 4)
+    if not record["released"]:
+        return None, record
+    open_gripper()
+    must(move_to_pose({"position": [xyz[0], xyz[1], SAFE_Z], "frame": "base",
+                       "rpy_deg": [180.0, 0.0, 0.0]}, max_steps=LONG_MOVE_STEPS), "policy_retreat")
+    return {"placed_by": "policy", "released_at": [round(xyz[0], 4), round(xyz[1], 4)]}, record
+
+
 def say(text):
     # For the bench's status page (franka_real.announce, 2026-11-25); a no-op without one.
     franka_real.announce("leg " + str(len(legs)) + "/" + str(2 * ROUND_TRIPS) + ": " + text)
@@ -923,6 +1023,26 @@ for trip in range(ROUND_TRIPS):
         leg["picked_from"] = [round(block["x"], 4), round(block["y"], 4)]
         leg["footprint"] = round(block["footprint"], 4)
         leg["standing"] = bool(block["standing"])
+        if HYBRID:
+            say("the policy reaches for the " + COLOUR + " " + NOUN)
+            reach = policy_reach(block, target)
+            leg["policy_reach"] = reach
+            if reach.get("handoff") == "start_failed" or reach.get("lift_failed"):
+                leg["status"] = "move_failed"
+                break
+            # The policy may have nudged it: look again before the grasp.
+            again = find([block["x"], block["y"]])
+            if again is None:
+                leg["status"] = "lost_after_policy"
+                break
+            reach["block_moved_m"] = round(math.hypot(again["x"] - block["x"], again["y"] - block["y"]), 4)
+            block = again
+            leg["picked_from"] = [round(block["x"], 4), round(block["y"], 4)]
+            leg["footprint"] = round(block["footprint"], 4)
+            leg["standing"] = bool(block["standing"])
+            if math.hypot(target[0] - block["x"], target[1] - block["y"]) < TARGET_CLEAR_M:
+                leg["status"] = "target_blocked"
+                break
         others = neighbours(block)
         NEXT_SLOT[0] = target
         TALL[0] = [s for s in seen if s[2] > 0]  # blocks_in_view gives blocks a half size of 0
@@ -949,7 +1069,19 @@ for trip in range(ROUND_TRIPS):
             leg["approach_z"] = grasp.get("approach_z")
             break
         say("carrying the " + COLOUR + " " + NOUN + " to " + cm(target))
-        placed = place(block, grasp, target)
+        if HYBRID == "reach_place":
+            placed, place_record = policy_place(block, grasp, target)
+            leg["policy_place"] = place_record
+            if placed is None:
+                # The policy kept hold (or stopped): the program puts it down
+                # where the hand is, as after any failed carry.
+                set_down(contact_ee_z(block))
+                must(move_to_pose(pose(place_record["hand"][0], place_record["hand"][1], SAFE_Z,
+                                       grasp["quat"]), max_steps=LONG_MOVE_STEPS), "retreat")
+                leg["status"] = "policy_kept_hold"
+                break
+        else:
+            placed = place(block, grasp, target)
         if placed is None:
             leg["status"] = "move_failed"
             break
@@ -1034,6 +1166,7 @@ result = {
     "colour": COLOUR,
     "object": COLOUR + " " + NOUN,
     "spot_mode": "random" if VARIED else "fixed",
+    "hybrid": HYBRID,
     "spots": {"A": A, "B": B, "C": C, "D": D, "E": E, "F": F, "G": G},
     "verified": verified,
     "of": 2 * ROUND_TRIPS,
