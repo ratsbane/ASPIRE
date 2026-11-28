@@ -224,11 +224,13 @@ def see_lying(near, radius):
         # 0291: the fingers then closed 1 cm above it, eleven times), so the
         # footprint only decides when the top is between the two heights.
         standing = is_standing(top, max(extents[0], extents[1]))
-        if not (REACH_X_MIN < px < 0.62 and -0.31 < py < BASKET_Y):
+        if not (math.hypot(px, py) > REACH_X_MIN and px < 0.62 and -0.31 < py < BASKET_Y):
             continue  # beyond where the hand can work above it (the box is 0.33; a lift at 0.334 was refused),
             # nearer the base than the hand can get down (calibration 0358: probes at x 0.30-0.36
             # refused, the red marooned at 0.34), or in the basket (run 0219 reached for a blue
-            # block seen standing in it)
+            # block seen standing in it). The near limit is a distance from the base, not an x:
+            # 0358 probed only near y 0, and IK reaches x 0.30 at y -0.22 (2026-11-28); green
+            # at (0.37, -0.22), 0.43 from the base, was refused by an x limit (run 2111)
         if standing and abs(py) > 0.27:
             continue  # a standing block at the table's edge is the lime's corner, not the task (run 0166)
         if math.hypot(px - near[0], py - near[1]) > radius:
@@ -955,13 +957,35 @@ rehome = False
 # or the image to know what to grasp, and SmolVLA went to remembered spots.
 # Where each colour was last seen; a colour not seen yet is searched for.
 known = {}
+# A colour the hand cannot get (not found in the band, or the move to pick it
+# refused) is skipped and the run goes on with the others (Doug, 2026-11-28:
+# run 2111 stopped the gate over a green block just outside the old x limit).
+# A skipped leg is not counted; the run is ok when every carry it made verified.
+unreachable = set()
+skipped = []
+
+
+def skip(leg, why):
+    unreachable.add(COLOUR)
+    known.pop(COLOUR, None)
+    skipped.append({"trip": leg["trip"], "colour": COLOUR, "why": why, "from": leg.get("from"),
+                    "stage": FAILED_MOVE["stage"], "error": FAILED_MOVE["error"]})
+    legs.pop()
+    say("skipping the " + COLOUR + " " + NOUN + " (" + why.replace("_", " ") + "); going on with the others")
+
+
+def can_skip():
+    return VARIED and len(legs) > 1 and len(unreachable | {COLOUR}) < len(COLOURS)
+
+
 for trip in range(ROUND_TRIPS):
     for outbound in (True, False):
         leg = {"trip": trip, "from": origin, "status": "started"}
         legs.append(leg)
         if VARIED and len(legs) > 1:
             last = COLOUR
-            COLOUR = COLOURS[min(int(uniform(0, len(COLOURS))), len(COLOURS) - 1)]
+            choices = [c for c in COLOURS if c not in unreachable] or COLOURS
+            COLOUR = choices[min(int(uniform(0, len(choices))), len(choices) - 1)]
             if COLOUR != last:
                 origin = known.get(COLOUR)
                 leg["from"] = origin
@@ -995,6 +1019,9 @@ for trip in range(ROUND_TRIPS):
                         break
         leg["colour"] = COLOUR
         leg["object"] = COLOUR + " " + NOUN
+        if block is None and can_skip():
+            skip(leg, "not_found")
+            continue
         if block is None:
             leg["status"] = "not_found"
             say("could not find the " + COLOUR + " " + NOUN)
@@ -1069,6 +1096,14 @@ for trip in range(ROUND_TRIPS):
             break
         say("picking up the " + COLOUR + " " + NOUN + " at " + cm([block["x"], block["y"]]))
         grasp = pick(block, yaw)
+        if grasp is None and can_skip():
+            # Nothing is held: back up to the safe height above the block and
+            # go on with another colour, if the arm will go there.
+            open_gripper()
+            if must(move_to_pose(pose(block["x"], block["y"], SAFE_Z, down_quat(yaw)),
+                                 max_steps=LONG_MOVE_STEPS), "skip_retreat"):
+                skip(leg, "pick_refused")
+                continue
         if grasp is None:
             leg["status"] = "move_failed"
             break
@@ -1173,7 +1208,9 @@ result = {
     # past (run 1901: one survey stopped by a reflex in clear air, the next
     # look found the block, six legs verified) is kept in stage and error,
     # but it is not a table that needs a hand, and it stopped the gate.
-    "ok": verified == 2 * ROUND_TRIPS,
+    # Skipped colours (out of reach) are not legs: every carry made verified.
+    "ok": verified > 0 and verified == len(legs) and verified + len(skipped) >= 2 * ROUND_TRIPS,
+    "skipped": skipped,
     "colour": COLOUR,
     "object": COLOUR + " " + NOUN,
     "spot_mode": "random" if VARIED else "fixed",
