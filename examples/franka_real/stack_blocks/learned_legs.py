@@ -8,7 +8,7 @@ import math
 # why the earlier, goal-less policies hovered between options. Here each leg
 # starts with a survey: the program finds the block it would carry and the
 # spot it would carry it to, and says so in the words the policy was trained
-# on, "carry the blue block from (52, -15) to (53, 0)" (centimetres, as
+# on, "carry the blue rectangular block from (52, -15) to (53, 0)" (cm, as
 # franka_raw_to_lerobot.py --per-leg wrote them). The policy then moves the arm
 # chunk by chunk under the same guards as learned_round_trip.py until it
 # releases or runs out of budget, and the survey that starts the next leg
@@ -139,7 +139,9 @@ for leg_index in range(LEGS):
         stop = "block not found"
         break
     start, target = goal
-    instruction = "carry the " + COLOUR + " block from " + cm(start) + " to " + cm(target)
+    # The trained wording: "rectangular block", the program's noun since the
+    # random-goal campaigns (see round_trip.policy_instruction, 2026-11-28).
+    instruction = "carry the " + COLOUR + " rectangular block from " + cm(start) + " to " + cm(target)
     # For the bench's status page (2026-11-25); policy_chunk adds the policy's name.
     franka_real.announce("leg " + str(leg_index + 1) + "/" + str(LEGS) + ": " + POLICY + " is to " + instruction)
     leg = {"instruction": instruction, "from": [round(start[0], 4), round(start[1], 4)],

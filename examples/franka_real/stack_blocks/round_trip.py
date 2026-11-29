@@ -851,8 +851,13 @@ def cm(p):
 
 def policy_instruction(block, target):
     # The words the per-leg training episodes carry (franka_raw_to_lerobot.py
-    # --per-leg, learned_legs.py): "carry the blue block from (52, -15) to (53, 0)".
-    return "carry the " + COLOUR + " block from " + cm([block["x"], block["y"]]) + " to " + cm(target)
+    # --per-leg names the block by the program's own noun): since the random-
+    # goal campaigns that is "carry the blue rectangular block from (52, -15)
+    # to (53, 0)", about 2,100 of v4's 2,700 instructions. The bare "blue block"
+    # is the old fixed-spot wording; offline on the bench's own first
+    # observations it sent 11 of 30 first chunks up to survey height, against 1
+    # of 30 with the trained words (2026-11-28).
+    return "carry the " + COLOUR + " rectangular block from " + cm([block["x"], block["y"]]) + " to " + cm(target)
 
 
 def hand_now():
