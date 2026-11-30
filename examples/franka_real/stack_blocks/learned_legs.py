@@ -34,6 +34,10 @@ GRASP_Z_MAX = 0.10
 # about 1.7 cm and the program's grasps close at 2.5-6 cm. v4 closed on empty air
 # 11-16 cm up (runs 2302, 2310, 2026-11-29).
 CLOSE_MAX_Z = 0.07
+# And the mirror: once it holds a block, an opening above this is held
+# (policy_chunk's release_max_z, as round_trip's hybrid place uses). v4 grasped
+# the red block cleanly and let go of it 21 cm up (run 2522, 2026-11-30).
+RELEASE_MAX_Z = 0.08
 DITHER_CHUNKS = (12 * FULL_CHUNK) // CHUNK_STEPS      # 30 s without travel
 DITHER_M = 0.03
 VERIFY_M = 0.03           # the program's own verify tolerance
@@ -198,10 +202,12 @@ for leg_index in range(LEGS):
     recent = []
     while leg["chunks"] < LEG_CHUNK_BUDGET:
         chunk = franka_real.policy_chunk(policy=POLICY, steps=CHUNK_STEPS, instruction=instruction,
-                                         close_max_z=CLOSE_MAX_Z)
+                                         close_max_z=CLOSE_MAX_Z,
+                                         release_max_z=RELEASE_MAX_Z)
         leg["chunks"] += 1
         if chunk.ok:
             leg["close_held"] += int(chunk.diagnostics.get("close_held", 0))
+            leg["release_held"] = leg.get("release_held", 0) + int(chunk.diagnostics.get("release_held", 0))
         chunks_total += 1
         if not chunk.ok:
             stop = str(chunk.error.code)
