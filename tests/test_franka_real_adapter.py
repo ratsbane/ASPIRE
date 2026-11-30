@@ -1642,6 +1642,34 @@ def test_policy_chunk_holds_a_release_above_release_max_z():
     assert abs(env._gripper.width - 0.08) < 1e-9
 
 
+def test_policy_chunk_holds_a_close_above_close_max_z():
+    # Jaws open (8 cm), the policy closes them: with the hand 12 cm up and
+    # close_max_z 7 cm the jaws stay open and the rows are counted; with the
+    # hand 4 cm up they close (v4 closed on empty air 11-16 cm up, runs 2302,
+    # 2310).
+    target = HOME + np.array([0.1, 0.0, 0.0, 0.05, 0.0, 0.0, 0.0])
+    for z, closes in ((0.12, False), (0.04, True)):
+        env, adapter, host = build_with_policy(policy_chunk_toward(target, 0.02))
+        env._gripper.width = 0.08
+        pose = np.eye(4)
+        pose[:3, 3] = [0.5, 0.0, z]
+        env.fk_matrix = lambda q, pose=pose: pose
+        result = adapter.policy_chunk(policy="current", steps=10, close_max_z=0.07)
+        assert result.ok, result.error
+        # The fake gripper's grasp stops on its block at 2.8 cm.
+        assert (env._gripper.width < 0.05) is closes
+        assert (result.diagnostics["close_held"] == 0) is closes
+        if not closes:
+            assert result.diagnostics["close_held"] == 10
+            assert abs(env._gripper.width - 0.08) < 1e-9
+    # Without the argument nothing is held, as before.
+    env, adapter, host = build_with_policy(policy_chunk_toward(target, 0.02))
+    env._gripper.width = 0.08
+    result = adapter.policy_chunk(policy="current", steps=10)
+    assert result.ok and result.diagnostics["close_held"] == 0
+    assert env._gripper.width < 0.05
+
+
 def test_policy_chunk_stops_at_the_floor_and_closes_there():
     # Down, close at the bottom, lift: with the bottom below the floor, the arm
     # stops at the last row above it and the gripper closes there; no lift.

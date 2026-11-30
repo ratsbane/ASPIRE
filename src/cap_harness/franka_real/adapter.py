@@ -949,6 +949,7 @@ class FrankaRealAdapter:
         speed_factor: float | None = None,
         instruction: str | None = None,
         release_max_z: float | None = None,
+        close_max_z: float | None = None,
     ) -> ExecutionResult:
         """Let a learned policy move the arm for one chunk of its actions.
 
@@ -963,6 +964,14 @@ class FrankaRealAdapter:
         diagnostics count the rows held back (``release_held``). A task
         check, not a safety bound: v3 let go 45 cm above the table and threw
         the green block off the bench (hybrid run 4954, 2026-11-27).
+
+        ``close_max_z``: the mirror for the grasp. A closing the policy
+        commands at a row where the hand is higher than this is replaced by
+        the width the jaws had at the chunk's start (``close_held`` counts
+        them). v4 closed on empty air 11-16 cm above the table again and
+        again (runs 2302, 2310, 2026-11-29), and offline 23% of its first
+        chunks closed at step 0 with the hand 11 cm up. A task check: no
+        block on the table can be grasped from there.
 
         Exposed to programs as ``franka_real.policy_chunk``. The policy host
         (see :mod:`cap_harness.franka_real.policy`) gets the measured joints,
@@ -1134,6 +1143,15 @@ class FrankaRealAdapter:
                     widths[row] = width_now
                     release_held += 1
             width = float(widths[-1])
+        close_held = 0
+        if close_max_z is not None:
+            widths = widths.copy()
+            for row in range(joints.shape[0]):
+                closing = float(widths[row]) < width_now - POLICY_GRIPPER_DEADBAND_M
+                if closing and float(self._env.fk_matrix(joints[row])[2, 3]) > float(close_max_z):
+                    widths[row] = width_now
+                    close_held += 1
+            width = float(widths[-1])
         refusal = self._env.guard_waypoints(joints)
         if refusal is not None:
             return ExecutionResult(
@@ -1214,6 +1232,7 @@ class FrankaRealAdapter:
                 "segments": len(segments),
                 "floored_at_step": floored_at,
                 "release_held": release_held,
+                "close_held": close_held,
                 "gripper_width_after_m": round(float(after["gripper_width_m"]), 4),
                 "ee_after": [round(float(v), 4) for v in ee_after],
                 "inference_s": round(inference_s, 3),
