@@ -66,6 +66,7 @@ program's 0.12, since nobody has yet watched this policy move the arm."""
 POLICY_MAX_STEPS = 100
 """The longest chunk a program may ask the policy host to execute at once."""
 POLICY_GRIPPER_DEADBAND_M = 0.005
+POLICY_HOLDING_MIN_M = 0.01   # jaws shut narrower than this hold nothing (the blocks are 2.5-4 cm)
 DESCENT_REFLEX_RETRIES = 2  # a contact descent is resent this many times after reflexes
 POLICY_MIN_Z = 0.024        # no policy waypoint below this: the program's lowest grasp is ~0.025
 """A chunk's final gripper width closer than this to the measured one is left alone."""
@@ -1135,7 +1136,11 @@ class FrankaRealAdapter:
                 widths[-1] = later[0]
             width = float(widths[-1])
         release_held = 0
-        if release_max_z is not None:
+        # Only with something between the jaws: shut on nothing (under
+        # POLICY_HOLDING_MIN_M), an opening drops nothing, and holding it shut
+        # stops the policy from trying again (run 2536: it closed 8.5 cm off
+        # the block and wandered 207 s with empty jaws it could not open).
+        if release_max_z is not None and width_now > POLICY_HOLDING_MIN_M:
             widths = widths.copy()
             for row in range(joints.shape[0]):
                 opening = float(widths[row]) > width_now + POLICY_GRIPPER_DEADBAND_M

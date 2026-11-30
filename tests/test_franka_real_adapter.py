@@ -1634,6 +1634,16 @@ def test_policy_chunk_holds_a_release_above_release_max_z():
         if not opens:
             assert result.diagnostics["release_held"] == 10
             assert abs(env._gripper.width - 0.03) < 1e-9
+    # Jaws shut on nothing (0 cm): the opening goes ahead even 30 cm up, so the
+    # policy can try again (run 2536).
+    env, adapter, host = build_with_policy(policy_chunk_toward(target, 0.08))
+    env._gripper.width = 0.0
+    pose = np.eye(4)
+    pose[:3, 3] = [0.5, 0.0, 0.30]
+    env.fk_matrix = lambda q, pose=pose: pose
+    result = adapter.policy_chunk(policy="current", steps=10, release_max_z=0.08)
+    assert result.ok and result.diagnostics["release_held"] == 0
+    assert abs(env._gripper.width - 0.08) < 1e-9
     # Without the argument nothing is held, as before.
     env, adapter, host = build_with_policy(policy_chunk_toward(target, 0.08))
     env._gripper.width = 0.03
