@@ -16,6 +16,12 @@ import math
 
 SURVEY_Z = 0.33
 START_Z = 0.14            # round_trip.py's SAFE_Z, where it opens the jaws after a place
+# Where a leg starts (CAP_HARNESS_LEG_START, the task metadata's leg_start):
+# "survey" (v5 on, data cut with franka_raw_to_lerobot.py --from-approach) starts
+# over the block at SURVEY_Z with the hand unturned, where round_trip.py's last
+# look before the approach leaves it; "hover" (v4 and earlier) at START_Z turned
+# to the block, where the leg began when it was cut at the previous release.
+LEG_START = get_task_context().metadata.get("leg_start") or "hover"
 LONG_MOVE_STEPS = 900
 POLICY = "current"
 FULL_CHUNK = 50           # SmolVLA's chunk: 50 steps, 2.5 s at 20 Hz
@@ -192,8 +198,15 @@ for leg_index in range(LEGS):
     # so the training legs began with the hand along the block's long axis.
     # From a fixed yaw v4 closed with the hand 55-65 degrees off the red
     # block's axis, across a 7.5 cm diagonal, on nothing (run 2302, 2026-11-29).
-    if not must(move_to_pose({"position": [start[0], start[1], START_Z], "frame": "base",
-                              "quaternion_wxyz": down_quat(start_yaw)}, max_steps=LONG_MOVE_STEPS), "leg_start"):
+    # v5's legs (--from-approach) begin after round_trip.py's last survey
+    # instead: the climb to SURVEY_Z and back that followed every place was in
+    # every v4 leg, and v4 hovered at 27-39 cm (gate 2530, 2026-11-30).
+    if LEG_START == "survey":
+        start_pose = {"position": [start[0], start[1], SURVEY_Z], "frame": "base", "rpy_deg": [180.0, 0.0, 0.0]}
+    else:
+        start_pose = {"position": [start[0], start[1], START_Z], "frame": "base", "quaternion_wxyz": down_quat(start_yaw)}
+    leg["start"] = LEG_START
+    if not must(move_to_pose(start_pose, max_steps=LONG_MOVE_STEPS), "leg_start"):
         stop = "leg start"
         legs.append(leg)
         break

@@ -113,6 +113,12 @@ program's fixed spots). ``random`` asks for goals drawn across the working band,
 for the varied-data campaign (2026-11-24): a policy trained between two fixed
 spots learned to return to them instead of looking for the block."""
 
+LEG_START_ENV = "CAP_HARNESS_LEG_START"
+"""Where learned_legs.py starts each leg: ``survey`` (over the block at the
+survey height, unturned: v5 on, trained on legs cut after round_trip.py's last
+survey) or ``hover`` (14 cm over it, turned to it: v4 and earlier). Passed as the
+task metadata's ``leg_start`` (None when unset: the program's default)."""
+
 
 def _env_str(name: str) -> str | None:
     """A string environment setting, or None when unset or blank."""
@@ -471,6 +477,7 @@ class FrankaRealAdapter:
                     "policy_steps": _env_int(POLICY_STEPS_ENV),
                     "spot_mode": _env_str(SPOT_MODE_ENV),
                     "hybrid": _env_str(HYBRID_ENV),
+                    "leg_start": _env_str(LEG_START_ENV),
                 },
             )
         elif self._task_context is None:
