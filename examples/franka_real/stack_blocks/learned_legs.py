@@ -29,6 +29,11 @@ LEGS = 6
 HELD_MIN = 0.08
 HELD_MAX = 0.60
 GRASP_Z_MAX = 0.10
+# A close the policy commands with the hand higher than this is held (policy_chunk's
+# close_max_z): no block on the table can be grasped from there. The table is at
+# about 1.7 cm and the program's grasps close at 2.5-6 cm. v4 closed on empty air
+# 11-16 cm up (runs 2302, 2310, 2026-11-29).
+CLOSE_MAX_Z = 0.07
 DITHER_CHUNKS = (12 * FULL_CHUNK) // CHUNK_STEPS      # 30 s without travel
 DITHER_M = 0.03
 VERIFY_M = 0.03           # the program's own verify tolerance
@@ -42,6 +47,26 @@ JITTER_M = 0.02
 A = [0.53 + JITTER_M * ((SEED // 3) % 3 - 1), 0.00 + JITTER_M * ((SEED // 9) % 3 - 1)]
 B = [0.53 + JITTER_M * ((SEED // 27) % 3 - 1), -0.15 + JITTER_M * ((SEED // 3) % 3 - 1)]
 FAILED_MOVE = {"stage": None, "error": None}
+
+
+def fold(yaw):
+    while yaw > math.pi:
+        yaw -= 2.0 * math.pi
+    while yaw <= -math.pi:
+        yaw += 2.0 * math.pi
+    return yaw
+
+
+def box_yaw(geometry):
+    """The block's long axis in the base frame (round_trip.box_yaw)."""
+    matrix = geometry.pose.as_matrix()
+    axis = 0 if geometry.extents[0] >= geometry.extents[1] else 1
+    return math.atan2(float(matrix[1, axis]), float(matrix[0, axis]))
+
+
+def down_quat(yaw_rad):
+    """Hand pointing down with its x axis along yaw (round_trip.down_quat)."""
+    return [0.0, math.cos(yaw_rad / 2.0), math.sin(yaw_rad / 2.0), 0.0]
 
 
 def must(move_result, stage):
@@ -82,7 +107,12 @@ def blocks_in_view():
                 continue
             if any(o[0] == colour and math.hypot(o[1] - px, o[2] - py) < 0.025 for o in out):
                 continue
-            out.append([colour, px, py])
+            # The hand's yaw for this block: its long axis (the fingers then close
+            # across the width), of the two equivalent yaws the one nearer zero,
+            # round_trip.grasp_yaw's last tie-break.
+            base = box_yaw(g)
+            yaw = min((fold(base), fold(base + math.pi)), key=abs)
+            out.append([colour, px, py, yaw])
     return out
 
 
@@ -105,14 +135,14 @@ def cm(p):
 def pick_goal(blocks):
     """The block of the run's colour nearest A or B, and the other spot as its goal."""
     best = None
-    for colour, x, y in blocks:
+    for colour, x, y, yaw in blocks:
         if colour != COLOUR:
             continue
         da, db = math.hypot(x - A[0], y - A[1]), math.hypot(x - B[0], y - B[1])
         d = min(da, db)
         if best is None or d < best[0]:
-            best = (d, [x, y], B if da <= db else A)
-    return None if best is None else (best[1], best[2])
+            best = (d, [x, y], B if da <= db else A, yaw)
+    return None if best is None else (best[1], best[2], best[3])
 
 
 go_home()
@@ -138,14 +168,15 @@ for leg_index in range(LEGS):
     if goal is None:
         stop = "block not found"
         break
-    start, target = goal
+    start, target, start_yaw = goal
     # The trained wording: "rectangular block", the program's noun since the
     # random-goal campaigns (see round_trip.policy_instruction, 2026-11-28).
     instruction = "carry the " + COLOUR + " rectangular block from " + cm(start) + " to " + cm(target)
     # For the bench's status page (2026-11-25); policy_chunk adds the policy's name.
     franka_real.announce("leg " + str(leg_index + 1) + "/" + str(LEGS) + ": " + POLICY + " is to " + instruction)
     leg = {"instruction": instruction, "from": [round(start[0], 4), round(start[1], 4)],
-           "to": [round(target[0], 4), round(target[1], 4)], "chunks": 0, "grasped": False}
+           "to": [round(target[0], 4), round(target[1], 4)], "chunks": 0, "grasped": False,
+           "start_yaw_deg": round(math.degrees(start_yaw), 1), "close_held": 0}
     # Start where the training legs started. franka_raw_to_lerobot.py --per-leg
     # cuts a leg at the jaws' full opening after the release, and round_trip.py
     # opens them at SAFE_Z over the spot it just placed on: so all but each run's
@@ -153,8 +184,12 @@ for leg_index in range(LEGS):
     # to carry. From home (each run's first leg only, its block near (50, 0))
     # the policy reached for A whatever the words said: gate 610, six legs from
     # B, six grasps of empty table near A.
+    # Turned as well: round_trip.py had just placed that block at its grasp yaw,
+    # so the training legs began with the hand along the block's long axis.
+    # From a fixed yaw v4 closed with the hand 55-65 degrees off the red
+    # block's axis, across a 7.5 cm diagonal, on nothing (run 2302, 2026-11-29).
     if not must(move_to_pose({"position": [start[0], start[1], START_Z], "frame": "base",
-                              "rpy_deg": [180.0, 0.0, 0.0]}, max_steps=LONG_MOVE_STEPS), "leg_start"):
+                              "quaternion_wxyz": down_quat(start_yaw)}, max_steps=LONG_MOVE_STEPS), "leg_start"):
         stop = "leg start"
         legs.append(leg)
         break
@@ -162,8 +197,11 @@ for leg_index in range(LEGS):
     released = False
     recent = []
     while leg["chunks"] < LEG_CHUNK_BUDGET:
-        chunk = franka_real.policy_chunk(policy=POLICY, steps=CHUNK_STEPS, instruction=instruction)
+        chunk = franka_real.policy_chunk(policy=POLICY, steps=CHUNK_STEPS, instruction=instruction,
+                                         close_max_z=CLOSE_MAX_Z)
         leg["chunks"] += 1
+        if chunk.ok:
+            leg["close_held"] += int(chunk.diagnostics.get("close_held", 0))
         chunks_total += 1
         if not chunk.ok:
             stop = str(chunk.error.code)
@@ -196,7 +234,7 @@ for leg_index in range(LEGS):
     # Did the block reach the goal? The nearest block of the colour to the goal.
     landed = None
     if blocks is not None:
-        for colour, x, y in blocks:
+        for colour, x, y, block_yaw in blocks:
             if colour == COLOUR:
                 d = math.hypot(x - target[0], y - target[1])
                 if landed is None or d < landed:
