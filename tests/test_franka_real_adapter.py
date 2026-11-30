@@ -1662,6 +1662,21 @@ def test_policy_chunk_holds_a_close_above_close_max_z():
         if not closes:
             assert result.diagnostics["close_held"] == 10
             assert abs(env._gripper.width - 0.08) < 1e-9
+    # A chunk that starts half shut (4.5 cm), opens, then closes a little: the
+    # close is held up high although it ends near where the chunk started
+    # (run 2504).
+    rows = policy_chunk_toward(target, 0.08, length=10)
+    for index, width in enumerate([0.075] * 3 + [0.042] * 7):
+        rows[index][7] = width
+    env, adapter, host = build_with_policy(rows)
+    env._gripper.width = 0.045
+    pose = np.eye(4)
+    pose[:3, 3] = [0.5, 0.0, 0.11]
+    env.fk_matrix = lambda q, pose=pose: pose
+    result = adapter.policy_chunk(policy="current", steps=10, close_max_z=0.07)
+    assert result.ok, result.error
+    assert result.diagnostics["close_held"] == 7
+    assert env._gripper.width > 0.07
     # Without the argument nothing is held, as before.
     env, adapter, host = build_with_policy(policy_chunk_toward(target, 0.02))
     env._gripper.width = 0.08

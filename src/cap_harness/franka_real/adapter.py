@@ -1145,12 +1145,20 @@ class FrankaRealAdapter:
             width = float(widths[-1])
         close_held = 0
         if close_max_z is not None:
+            # Against the width the rows before left, not the chunk's start: a
+            # chunk that starts half shut and closes a little further is a grasp
+            # too, and on empty air the gripper's grasp goes all the way (run
+            # 2504: eleven gripper moves 11 cm up in one chunk, none held).
             widths = widths.copy()
+            current = width_now
             for row in range(joints.shape[0]):
-                closing = float(widths[row]) < width_now - POLICY_GRIPPER_DEADBAND_M
-                if closing and float(self._env.fk_matrix(joints[row])[2, 3]) > float(close_max_z):
-                    widths[row] = width_now
+                if abs(float(widths[row]) - current) <= POLICY_GRIPPER_DEADBAND_M:
+                    continue
+                if float(widths[row]) < current and float(self._env.fk_matrix(joints[row])[2, 3]) > float(close_max_z):
+                    widths[row] = current
                     close_held += 1
+                else:
+                    current = float(widths[row])
             width = float(widths[-1])
         refusal = self._env.guard_waypoints(joints)
         if refusal is not None:
