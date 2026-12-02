@@ -26,7 +26,9 @@ LYING_TOP_MAX = TABLE_Z + BLOCK_FLAT_M + 0.004
 PRE_PLACE_ABOVE_M = 0.03
 FLOOR_BELOW_M = 0.015
 NEAR_FLOOR_M = 0.008
-HELD_MIN = 0.08
+# set_gripper(0.25) closes empty jaws to a 0.248 reading (run 2762, four
+# legs); the 28 mm block reads 0.35-0.37. Above 0.30 is a hold.
+HELD_MIN = 0.30
 HELD_MAX = 0.60
 LONG_MOVE_STEPS = 900
 VERIFY_M = 0.03
@@ -46,6 +48,12 @@ QUERY_URL = "http://spark:8768"
 OFFSET_M = (0.04, 0.08)
 YAW_OFF_DEG = (20.0, 60.0)
 SERVO_STEPS = 5
+# The wrist camera sits 6 cm behind the TCP and sees 8 cm fore and aft of its
+# axis at the hover height, so a block more than ~2 cm ahead of the TCP is out
+# of the picture (run 2762: four of six hovers 5.6-7.5 cm off, "not found").
+# When the memory finds nothing, look again from higher up, where the view
+# is 1.6 times as wide, then come back down.
+SEARCH_Z = 0.22
 SERVO_DONE_M = 0.008
 SERVO_DONE_DEG = 4.0
 STEP_MAX_M = 0.10
@@ -179,6 +187,7 @@ def cm(p):
 def servo(colour, x, y, yaw, leg):
     """From the hover at (x, y, yaw): ask the memory where the block is, move there, repeat."""
     steps = []
+    raised = False
     for i in range(SERVO_STEPS):
         ans = franka_real.remote_query(url=QUERY_URL, payload={"colour": colour, "leg": leg["index"], "step": i})
         if not ans.ok:
@@ -186,10 +195,16 @@ def servo(colour, x, y, yaw, leg):
             return x, y, yaw, steps, "query failed"
         d = ans.diagnostics
         rec = {"step": i, "found": bool(d.get("found")), "n": d.get("n"), "mem_leg": d.get("mem_leg"),
-               "server_s": d.get("server_s"), "query_s": d.get("query_s")}
+               "server_s": d.get("server_s"), "query_s": d.get("query_s"), "raised": raised}
         if not d.get("found"):
             steps.append(rec)
-            return x, y, yaw, steps, "not found"
+            if raised:
+                return x, y, yaw, steps, "not found"
+            # out of the picture, most likely: look from higher up
+            raised = True
+            if not must(move_to_pose(pose(x, y, SEARCH_Z, down_quat(yaw)), max_steps=LONG_MOVE_STEPS), "raise"):
+                return x, y, yaw, steps, "servo move failed"
+            continue
         dx, dy = float(d["dx"]), float(d["dy"])
         dyaw = d.get("dyaw_deg")
         dyaw = 0.0 if dyaw is None else max(-TURN_MAX_DEG, min(TURN_MAX_DEG, float(dyaw)))
@@ -204,6 +219,11 @@ def servo(colour, x, y, yaw, leg):
         yaw = fold(yaw + math.radians(dyaw))
         x = max(TABLE_X[0], min(PICK_X_MAX, x))
         y = max(TABLE_Y[0], min(TABLE_Y[1], y))
+        if not must(move_to_pose(pose(x, y, HOVER_Z, down_quat(yaw)), max_steps=LONG_MOVE_STEPS), "servo"):
+            return x, y, yaw, steps, "servo move failed"
+        raised = False
+    if raised:
+        # the last answer came from the raised look: finish at the hover
         if not must(move_to_pose(pose(x, y, HOVER_Z, down_quat(yaw)), max_steps=LONG_MOVE_STEPS), "servo"):
             return x, y, yaw, steps, "servo move failed"
     return x, y, yaw, steps, "steps exhausted"
