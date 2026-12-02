@@ -162,7 +162,7 @@ def pose(x, y, z, quat):
 
 def random_goal(block, others):
     """A spot in the band at least GOAL_FROM_BLOCK_M from the block and GOAL_CLEAR_M from every other block."""
-    for _ in range(400):
+    for draw in range(400):
         x, y = uniform(BAND_X[0], BAND_X[1]), uniform(BAND_Y[0], BAND_Y[1])
         if math.hypot(x - block[0], y - block[1]) < GOAL_FROM_BLOCK_M:
             continue
