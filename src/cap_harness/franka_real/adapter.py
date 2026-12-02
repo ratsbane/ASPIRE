@@ -1262,6 +1262,84 @@ class FrankaRealAdapter:
 
     # -- verdicts and metadata ---------------------------------------------
 
+    def remote_query(
+        self,
+        *,
+        url: str,
+        payload: Mapping[str, Any] | None = None,
+        timeout_s: float = 20.0,
+    ) -> ExecutionResult:
+        """Ask a perception server about the present observation; no motion.
+
+        The server at ``url`` gets, at ``/query``, what :meth:`policy_chunk`
+        sends a policy host (the measured joints and gripper width, the
+        end-effector transform, the external wrench, both camera images as
+        PNG) plus ``payload``, and its JSON object comes back as the result's
+        diagnostics. A memory-based reflex uses it to ask where the block is
+        relative to the hand (the DINOBot-style servo, 2026-12-01); the
+        program then moves the arm through the guarded primitives as always.
+        Exposed to programs as ``franka_real.remote_query``.
+        """
+        try:
+            observation = self.get_observation()
+        except ValueError as exc:  # no frame, or a stalled stream
+            return ExecutionResult(
+                ok=False,
+                steps_executed=0,
+                error=ApiError(code=ErrorCode.EXECUTION_FAILED, message=str(exc)),
+            )
+        raw = self._env.get_observations()
+        q = np.asarray(raw["joint_pos"], dtype=np.float64).reshape(ARM_DOF)
+        ee = np.asarray(raw["ee_transform"], dtype=np.float64)
+        from cap_harness.franka_real.policy import encode_image_png
+
+        request = {
+            "state": [float(v) for v in q] + [float(raw["gripper_width_m"])],
+            "ee_position": [float(v) for v in ee[:3, 3]],
+            "ee_transform": [[float(v) for v in row] for row in ee],
+            "force": [float(v) for v in self._env.external_wrench()],
+            "images": {
+                role: encode_image_png(camera.rgb) for role, camera in observation.cameras.items()
+            },
+            "payload": dict(payload or {}),
+        }
+        started = time.monotonic()
+        try:
+            import requests
+
+            response = requests.post(
+                str(url).rstrip("/") + "/query", json=request, timeout=float(timeout_s)
+            )
+            response.raise_for_status()
+            answer = response.json()
+        except Exception as exc:
+            return ExecutionResult(
+                ok=False,
+                steps_executed=0,
+                error=ApiError(
+                    code=ErrorCode.EXECUTION_FAILED,
+                    message=f"query server: {type(exc).__name__}: {str(exc)[:200]}",
+                    recoverable=True,
+                ),
+            )
+        if not isinstance(answer, dict):
+            return ExecutionResult(
+                ok=False,
+                steps_executed=0,
+                error=ApiError(
+                    code=ErrorCode.EXECUTION_FAILED,
+                    message="query server returned no JSON object",
+                    recoverable=True,
+                ),
+            )
+        answer = dict(answer)
+        answer["query_s"] = round(time.monotonic() - started, 3)
+        scalars = {
+            k: v for k, v in answer.items() if isinstance(v, (int, float, str, bool)) and k != "url"
+        }
+        self._env.note_event("remote_query", url=str(url), **scalars)
+        return ExecutionResult(ok=True, steps_executed=0, diagnostics=answer)
+
     def check_success(self) -> bool:
         """Measure the task's postcondition; record the evidence; be conservative.
 

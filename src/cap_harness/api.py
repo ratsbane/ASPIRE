@@ -1593,6 +1593,7 @@ class CapApi:
             ("descend_to_contact", "execution"),
             ("report_hand_eye_residual", "perception"),
             ("policy_chunk", "execution"),
+            ("remote_query", "perception"),
             ("announce", "metadata"),
             ("get_base_pose", "metadata"),
             ("navigate_to_pose", "execution"),
