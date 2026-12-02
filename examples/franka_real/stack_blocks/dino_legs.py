@@ -209,6 +209,10 @@ def servo(colour, x, y, yaw, leg):
     i = 0
     while moves < SERVO_STEPS and i < SERVO_STEPS + SEARCH_MAX:
         ans = franka_real.remote_query(url=QUERY_URL, payload={"colour": colour, "leg": leg["index"], "step": i})
+        if not ans.ok:
+            # run 2824 leg 4: one connection timeout the server never saw ended the run; ask once more
+            steps.append({"step": i, "error": str(ans.error.message)[:120], "retried": True})
+            ans = franka_real.remote_query(url=QUERY_URL, payload={"colour": colour, "leg": leg["index"], "step": i, "retry": 1})
         i += 1
         if not ans.ok:
             steps.append({"step": i - 1, "error": str(ans.error.message)[:120]})
